@@ -1,6 +1,8 @@
 # Image2ASCII Screensaver (Omarchy Plugin)
 
-A self-contained Omarchy shell plugin powered by a single Rust binary. Pick a local image, a bundled preset, a curated icon, or search Wikimedia Commons—tweak renderer and dithering live, preview it fullscreen with `omarchy-launch-screensaver`, and apply it atomically to `~/.config/omarchy/branding/screensaver.txt` while automatically backing up older screensavers.
+A self-contained Omarchy shell plugin powered by a single Rust binary. Pick a local image, a bundled preset, a curated icon, search Iconify or Wikimedia Commons, or open an existing `.txt` screensaver—tweak renderer, dithering, pan and zoom live, preview fullscreen with `omarchy-launch-screensaver`, and apply atomically to `~/.config/omarchy/branding/screensaver.txt` while automatically backing up older screensavers.
+
+![Image2ASCII Screensaver Studio](screenshot.png)
 
 ## One-Command Install
 
@@ -16,9 +18,10 @@ omarchy plugin add https://github.com/m3ssage/image2ascii-screensaver --enable
 
 - **4 monochrome renderers**: `braille` (2×4 dots with `U+2800` blank cells), `block` (2×2 quadrants), `ramp` (measured JetBrainsMono ink-coverage ramp), and `edges` (Sobel line art).
 - **First-class dithering**: Floyd–Steinberg `diffusion`, Bayer 8×8 `ordered`, `noise`, and `none`, with automatic blank-canvas recovery for low-contrast images.
-- **Fullscreen monitor-sized editor**: opens an `OverlayWindow` at your monitor's exact size and character grid—drag to pan, scroll to zoom, double-click to fit, or press `H` to hide the floating dock.
+- **Monitor-proportioned drag & zoom canvas**: the preview box matches your active monitor's aspect ratio and HiDPI scale—drag to pan, scroll to zoom freely across the whole screensaver frame, or double-click to fit.
+- **Image & text formats**: supports PNG, JPEG, WebP, GIF, BMP, ICO, SVG, TIFF, TGA, PNM/PPM/PGM, QOI, and plain-text ASCII/Braille art (`.txt`, `.asc`, `.ans`, `.art`) including a one-click **Current** button for your active `screensaver.txt`.
 - **Image controls**: auto-crop flat margins, invert tone, brightness, contrast, gamma, rotation (0/90/180/270°), and horizontal/vertical flip.
-- **Built-in & Online Gallery**: 6 offline SVG presets + curated Simple Icons + Wikimedia Commons image search (bounded to fixed HTTPS hosts with size limits and validation).
+- **Built-in & Online Gallery**: Omarchy logo + 6 offline SVG presets, curated Simple Icons, Iconify (200k+ SVG icons), and Wikimedia Commons image search (bounded to fixed HTTPS hosts with size limits and validation).
 - **Safe Preview & Backups**:
   - **Preview** stages art in `$XDG_RUNTIME_DIR` and launches `omarchy-launch-screensaver force --input <file>` without touching `screensaver.txt`.
   - **Apply** snapshots your existing `screensaver.txt` into `~/.local/state/m3ssage.image2ascii-screensaver/backups/` (deduplicated by SHA-256, preserving your original) and replaces `screensaver.txt` atomically.

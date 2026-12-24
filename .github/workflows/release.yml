@@ -36,7 +36,7 @@ jobs:
         run: |
           rm -rf dist
           mkdir -p dist/bin
-          cp manifest.json BarWidget.qml README.md LICENSE dist/
+          cp manifest.json BarWidget.qml README.md LICENSE screenshot.png dist/
           cp -r i18n presets dist/
           cp rust/target/release/image2ascii-screensaver dist/bin/image2ascii-screensaver
           chmod +x dist/bin/image2ascii-screensaver
