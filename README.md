@@ -16,7 +16,8 @@ omarchy plugin add https://github.com/m3ssage/image2ascii-screensaver --enable
 
 - **4 monochrome renderers**: `braille` (2×4 dots with `U+2800` blank cells), `block` (2×2 quadrants), `ramp` (measured JetBrainsMono ink-coverage ramp), and `edges` (Sobel line art).
 - **First-class dithering**: Floyd–Steinberg `diffusion`, Bayer 8×8 `ordered`, `noise`, and `none`, with automatic blank-canvas recovery for low-contrast images.
-- **Image controls**: auto-crop flat margins, invert tone, width slider (30–140 cols), brightness, contrast, gamma, rotation (0/90/180/270°), and horizontal/vertical flip.
+- **Fullscreen monitor-sized editor**: opens an `OverlayWindow` at your monitor's exact size and character grid—drag to pan, scroll to zoom, double-click to fit, or press `H` to hide the floating dock.
+- **Image controls**: auto-crop flat margins, invert tone, brightness, contrast, gamma, rotation (0/90/180/270°), and horizontal/vertical flip.
 - **Built-in & Online Gallery**: 6 offline SVG presets + curated Simple Icons + Wikimedia Commons image search (bounded to fixed HTTPS hosts with size limits and validation).
 - **Safe Preview & Backups**:
   - **Preview** stages art in `$XDG_RUNTIME_DIR` and launches `omarchy-launch-screensaver force --input <file>` without touching `screensaver.txt`.

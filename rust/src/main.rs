@@ -92,6 +92,14 @@ struct RenderArgs {
     width: u32,
     #[arg(long)]
     height: Option<u32>,
+    #[arg(long, default_value_t = 0.5)]
+    font_ratio: f64,
+    #[arg(long, default_value_t = 1.0)]
+    zoom: f64,
+    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+    pan_x: f64,
+    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+    pan_y: f64,
     #[arg(long, value_enum, default_value_t = BgArg::Dark)]
     background: BgArg,
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
@@ -128,7 +136,10 @@ impl RenderArgs {
             dither: self.dither.into(),
             width: self.width,
             height: self.height,
-            font_ratio: 0.5,
+            font_ratio: self.font_ratio.clamp(0.2, 2.0),
+            zoom: self.zoom.clamp(0.1, 8.0),
+            pan_x: self.pan_x.clamp(-2.0, 2.0),
+            pan_y: self.pan_y.clamp(-2.0, 2.0),
             background: self.background.into(),
             crop: self.crop,
             alpha_threshold: 128,
@@ -415,6 +426,28 @@ mod tests {
         </svg>"##;
         let img = crate::render::load_image_bytes(svg, Some("svg")).expect("svg decode");
         let out = render_image(&img, &RenderOptions::default());
+        assert!(out.art.chars().any(|c| c > '\u{2800}'));
+    }
+
+    #[test]
+    fn viewport_zoom_and_pan_preserve_exact_grid() {
+        let img = gradient_image(64, 64, 180, 255);
+        let opts = RenderOptions {
+            mode: RenderMode::Braille,
+            width: 60,
+            height: Some(20),
+            zoom: 0.6,
+            pan_x: 0.2,
+            pan_y: -0.1,
+            crop: false,
+            ..Default::default()
+        };
+        let out = render_image(&img, &opts);
+        assert_eq!(out.cols, 60);
+        assert_eq!(out.rows, 20);
+        let lines: Vec<&str> = out.art.lines().collect();
+        assert_eq!(lines.len(), 20);
+        assert!(lines.iter().all(|l| l.chars().count() == 60));
         assert!(out.art.chars().any(|c| c > '\u{2800}'));
     }
 }

@@ -33,6 +33,9 @@ pub struct RenderOptions {
     pub width: u32,
     pub height: Option<u32>,
     pub font_ratio: f64,
+    pub zoom: f64,
+    pub pan_x: f64,
+    pub pan_y: f64,
     pub background: Background,
     pub crop: bool,
     pub alpha_threshold: u8,
@@ -51,6 +54,9 @@ impl Default for RenderOptions {
             width: 80,
             height: None,
             font_ratio: 0.5,
+            zoom: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
             background: Background::Dark,
             crop: true,
             alpha_threshold: 128,
@@ -148,13 +154,88 @@ fn render_svg(bytes: &[u8]) -> Result<RgbaImage, String> {
 }
 
 fn compute_grid(img_w: u32, img_h: u32, opts: &RenderOptions) -> (u32, u32) {
-    let cols = opts.width.clamp(10, 240);
+    let cols = opts.width.clamp(10, 320);
     let aspect = (img_h as f64 / img_w.max(1) as f64) * opts.font_ratio;
     let rows = match opts.height {
-        Some(h) if h > 0 => h.clamp(4, 120),
-        _ => (cols as f64 * aspect).round().clamp(4.0, 120.0) as u32,
+        Some(h) if h > 0 => h.clamp(4, 160),
+        _ => (cols as f64 * aspect).round().clamp(4.0, 160.0) as u32,
     };
     (cols, rows)
+}
+
+/// Sample `composited` into a `(gw, gh)` viewport buffer honoring `zoom`,
+/// `pan_x`, `pan_y`, and `font_ratio`. Only the visible sub-region of the
+/// source image is resized so high zoom levels stay fast and bounded.
+fn sample_viewport(
+    composited: &RgbaImage,
+    gw: u32,
+    gh: u32,
+    sub_x: u32,
+    sub_y: u32,
+    opts: &RenderOptions,
+    bg_rgb: [u8; 3],
+) -> (RgbaImage, bool) {
+    let mut canvas = RgbaImage::from_pixel(gw, gh, Rgba([bg_rgb[0], bg_rgb[1], bg_rgb[2], 0]));
+    let src_w = composited.width().max(1) as f64;
+    let src_h = composited.height().max(1) as f64;
+
+    let sample_px_ratio = (opts.font_ratio * (sub_y as f64 / sub_x as f64)).max(0.05);
+    let fit_scale = ((gw as f64 * sample_px_ratio) / src_w).min(gh as f64 / src_h);
+    let zoom = opts.zoom.clamp(0.1, 8.0);
+
+    let dst_w = ((src_w * fit_scale * zoom) / sample_px_ratio).max(1.0);
+    let dst_h = (src_h * fit_scale * zoom).max(1.0);
+
+    let cx = gw as f64 * (0.5 + opts.pan_x);
+    let cy = gh as f64 * (0.5 + opts.pan_y);
+    let dst_x0 = cx - dst_w * 0.5;
+    let dst_y0 = cy - dst_h * 0.5;
+    let dst_x1 = dst_x0 + dst_w;
+    let dst_y1 = dst_y0 + dst_h;
+
+    let vis_x0 = dst_x0.max(0.0).floor() as i64;
+    let vis_y0 = dst_y0.max(0.0).floor() as i64;
+    let vis_x1 = dst_x1.min(gw as f64).ceil() as i64;
+    let vis_y1 = dst_y1.min(gh as f64).ceil() as i64;
+
+    if vis_x1 <= vis_x0 || vis_y1 <= vis_y0 {
+        return (canvas, true);
+    }
+
+    let vis_w = (vis_x1 - vis_x0) as u32;
+    let vis_h = (vis_y1 - vis_y0) as u32;
+
+    let sx0 = (((vis_x0 as f64 - dst_x0) / dst_w) * src_w)
+        .floor()
+        .clamp(0.0, src_w - 1.0) as u32;
+    let sy0 = (((vis_y0 as f64 - dst_y0) / dst_h) * src_h)
+        .floor()
+        .clamp(0.0, src_h - 1.0) as u32;
+    let sx1 = (((vis_x1 as f64 - dst_x0) / dst_w) * src_w)
+        .ceil()
+        .clamp((sx0 + 1) as f64, src_w) as u32;
+    let sy1 = (((vis_y1 as f64 - dst_y0) / dst_h) * src_h)
+        .ceil()
+        .clamp((sy0 + 1) as f64, src_h) as u32;
+
+    let sub = image::imageops::crop_imm(composited, sx0, sy0, sx1 - sx0, sy1 - sy0).to_image();
+    let resized = image::imageops::resize(&sub, vis_w, vis_h, FilterType::Triangle);
+
+    for y in 0..vis_h {
+        let dy = (vis_y0 as u32) + y;
+        if dy >= gh {
+            break;
+        }
+        for x in 0..vis_w {
+            let dx = (vis_x0 as u32) + x;
+            if dx >= gw {
+                break;
+            }
+            canvas.put_pixel(dx, dy, *resized.get_pixel(x, y));
+        }
+    }
+
+    (canvas, true)
 }
 
 fn luminance(r: u8, g: u8, b: u8) -> f64 {
@@ -206,7 +287,20 @@ pub fn render_image(img: &RgbaImage, opts: &RenderOptions) -> RenderOutput {
         }
     }
 
-    let resized = image::imageops::resize(&composited, gw as u32, gh as u32, FilterType::Triangle);
+    let viewport_mode = opts.height.is_some()
+        || (opts.zoom - 1.0).abs() > 1e-4
+        || opts.pan_x.abs() > 1e-4
+        || opts.pan_y.abs() > 1e-4;
+
+    let bg_u8 = [bg_rgb[0] as u8, bg_rgb[1] as u8, bg_rgb[2] as u8];
+    let (resized, use_alpha_mask) = if viewport_mode {
+        sample_viewport(&composited, gw as u32, gh as u32, sub_x, sub_y, opts, bg_u8)
+    } else {
+        (
+            image::imageops::resize(&composited, gw as u32, gh as u32, FilterType::Triangle),
+            has_alpha,
+        )
+    };
 
     let light = opts.background == Background::Light;
     let mut desired = Vec::with_capacity(gw * gh);
@@ -217,11 +311,18 @@ pub fn render_image(img: &RgbaImage, opts: &RenderOptions) -> RenderOutput {
         let l = luminance(px[0], px[1], px[2]);
         lum.push(l);
         desired.push(if light { 1.0 - l } else { l });
-        valid.push(!has_alpha || px[3] >= opts.alpha_threshold);
+        valid.push(!use_alpha_mask || px[3] >= opts.alpha_threshold);
     }
 
     let lines = match opts.mode {
-        RenderMode::Braille => render_braille(&desired, &valid, cols as usize, rows as usize, opts),
+        RenderMode::Braille => render_braille(
+            &desired,
+            &valid,
+            cols as usize,
+            rows as usize,
+            opts,
+            viewport_mode,
+        ),
         RenderMode::Block => render_block(&desired, &valid, cols as usize, rows as usize, opts),
         RenderMode::Ramp => render_ramp(&desired, &valid, cols as usize, rows as usize, opts),
         RenderMode::Edges => render_edges(&lum, &valid, cols as usize, rows as usize, opts),
@@ -271,6 +372,7 @@ fn render_braille(
     cols: usize,
     rows: usize,
     opts: &RenderOptions,
+    keep_full_frame: bool,
 ) -> Vec<String> {
     let gw = cols * 2;
     let gh = rows * 4;
@@ -295,8 +397,9 @@ fn render_braille(
                     }
                 }
             }
-            if any_valid {
-                // U+2800 blank braille survives whitespace-stripping pipelines.
+            if any_valid || keep_full_frame {
+                // U+2800 blank braille survives whitespace-stripping pipelines
+                // and preserves full-screen pan/zoom framing.
                 line.push(char::from_u32(0x2800 + bits as u32).unwrap_or('\u{2800}'));
             } else {
                 line.push(' ');
