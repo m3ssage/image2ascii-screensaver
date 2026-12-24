@@ -21,7 +21,9 @@ BarWidget {
   readonly property string pluginDir: decodeURIComponent(String(Qt.resolvedUrl(".")).replace(/^file:\/\//, "")).replace(/\/$/, "")
   readonly property string binPath: pluginDir + "/bin/image2ascii-screensaver"
   readonly property string presetsDir: pluginDir + "/presets"
-  readonly property string currentScreensaverPath: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/omarchy/branding/screensaver.txt"
+  readonly property string brandingDir: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/omarchy/branding"
+  readonly property string currentScreensaverPath: brandingDir + "/screensaver.txt"
+  property url lastFileFolder: "file://" + brandingDir
 
   property bool popupOpen: false
   property string activeTab: "create" // "create" | "gallery" | "history"
@@ -358,12 +360,20 @@ BarWidget {
   FileDialog {
     id: fileDialog
     title: strings.t("panel.source.choose")
+    currentFolder: root.lastFileFolder
     nameFilters: [
       "Images & ASCII (*.png *.jpg *.jpeg *.webp *.gif *.bmp *.ico *.svg *.tiff *.tif *.tga *.pnm *.ppm *.pgm *.qoi *.txt *.asc *.ans *.art)",
       "Text art (*.txt *.asc *.ans *.art)",
       "All files (*)"
     ]
-    onAccepted: root.selectLocalFile(selectedFile, "")
+    onAccepted: {
+      var clean = decodeURIComponent(String(selectedFile || "").replace(/^file:\/\//, ""))
+      var slash = clean.lastIndexOf("/")
+      if (slash > 0) {
+        root.lastFileFolder = "file://" + clean.slice(0, slash)
+      }
+      root.selectLocalFile(selectedFile, "")
+    }
   }
 
   Process {
