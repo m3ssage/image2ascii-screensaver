@@ -109,14 +109,6 @@ pub fn list_presets(presets_dir: &Path) -> Vec<GalleryItem> {
     items
 }
 
-fn sanitize_icon_slug(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .take(40)
-        .collect()
-}
-
 fn url_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     for b in s.bytes() {
@@ -139,7 +131,7 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
     let cap = limit.clamp(1, 20);
     let mut results = Vec::new();
 
-    // 1. Matching curated Simple Icons + direct slug candidate.
+    // 1. Matching curated Simple Icons (known to exist).
     let q_lower = trimmed.to_ascii_lowercase();
     for &(slug, title, cat) in CURATED_ICONS {
         if slug.contains(&q_lower) || title.to_ascii_lowercase().contains(&q_lower) {
@@ -154,34 +146,54 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
         }
     }
 
-    let slug_guess = sanitize_icon_slug(trimmed);
-    if !slug_guess.is_empty()
-        && !results
-            .iter()
-            .any(|r| r.id == format!("icon:{}", slug_guess))
-    {
-        results.push(GalleryItem {
-            id: format!("icon:{}", slug_guess),
-            title: format!("Simple Icons: {}", slug_guess),
-            source: "simpleicons".to_string(),
-            category: "Icon".to_string(),
-            path: None,
-            url: Some(format!("https://cdn.simpleicons.org/{}/ffffff", slug_guess)),
-        });
-    }
-
-    // 2. Wikimedia Commons image search (filetype:bitmap or svg, high-contrast works great).
-    let api_url = format!(
-        "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit={}&gsrsearch={}&prop=imageinfo&iiprop=url|mime&iiurlwidth=640",
-        cap,
-        url_encode(trimmed)
-    );
-
     let agent = ureq::AgentBuilder::new()
         .timeout_read(HTTP_TIMEOUT)
         .timeout_connect(HTTP_TIMEOUT)
         .user_agent(USER_AGENT)
         .build();
+
+    // 2. Iconify SVG icon search (200k+ real verified icons; zero 404s).
+    let iconify_url = format!(
+        "https://api.iconify.design/search?query={}&limit=8",
+        url_encode(trimmed)
+    );
+    if let Ok(resp) = agent.get(&iconify_url).call() {
+        if let Ok(val) = resp.into_json::<serde_json::Value>() {
+            if let Some(icons) = val.get("icons").and_then(|v| v.as_array()) {
+                for icon_val in icons.iter().take(8) {
+                    let Some(full) = icon_val.as_str() else { continue };
+                    let Some((prefix, name)) = full.split_once(':') else { continue };
+                    if prefix.is_empty()
+                        || name.is_empty()
+                        || !prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    {
+                        continue;
+                    }
+                    let url = format!(
+                        "https://api.iconify.design/{}/{}.svg?color=%23ffffff&height=512",
+                        prefix, name
+                    );
+                    let pretty = name.replace(['-', '_'], " ");
+                    results.push(GalleryItem {
+                        id: format!("iconify:{}_{}", prefix, name),
+                        title: format!("{} ({})", pretty, prefix),
+                        source: "iconify".to_string(),
+                        category: "Icon".to_string(),
+                        path: None,
+                        url: Some(url),
+                    });
+                }
+            }
+        }
+    }
+
+    // 3. Wikimedia Commons image search.
+    let api_url = format!(
+        "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit={}&gsrsearch={}&prop=imageinfo&iiprop=url%7Cmime&iiurlwidth=640",
+        cap,
+        url_encode(trimmed)
+    );
 
     if let Ok(resp) = agent.get(&api_url).call() {
         if let Ok(val) = resp.into_json::<serde_json::Value>() {
@@ -241,12 +253,16 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
 
 fn is_allowed_url(url: &str) -> bool {
     url.starts_with("https://cdn.simpleicons.org/")
+        || url.starts_with("https://api.iconify.design/")
         || url.starts_with("https://upload.wikimedia.org/")
+        || url.starts_with("https://thumb.wikimedia.org/")
 }
 
 pub fn fetch_url(id: &str, url: &str) -> Result<PathBuf, String> {
     if !is_allowed_url(url) {
-        return Err("blocked URL: only cdn.simpleicons.org and upload.wikimedia.org are allowed".into());
+        return Err(
+            "blocked URL: only simpleicons, iconify, and wikimedia hosts are allowed".into(),
+        );
     }
 
     let safe_id: String = id
@@ -254,7 +270,9 @@ pub fn fetch_url(id: &str, url: &str) -> Result<PathBuf, String> {
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .take(48)
         .collect();
-    let is_svg = url.contains("simpleicons.org") || url.to_ascii_lowercase().ends_with(".svg");
+    let is_svg = url.contains("simpleicons.org")
+        || url.contains("api.iconify.design")
+        || url.to_ascii_lowercase().ends_with(".svg");
     let ext = if is_svg { "svg" } else { "img" };
 
     let dir = cache_home().join(PLUGIN_ID).join("gallery");
