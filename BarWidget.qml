@@ -27,6 +27,7 @@ BarWidget {
 
   property bool popupOpen: false
   property bool pickingFile: false
+  property bool showInfo: false
   property string activeTab: "create" // "create" | "gallery" | "history"
   property bool initialized: false
 
@@ -560,10 +561,10 @@ BarWidget {
       width: parent.width
       spacing: Style.space(10)
 
-      // Header + Tabs
+      // Header + Tabs + Info button
       Row {
         width: parent.width
-        spacing: Style.space(8)
+        spacing: Style.space(6)
 
         Text {
           textFormat: Text.PlainText
@@ -573,7 +574,7 @@ BarWidget {
           font.pixelSize: Style.font.subtitle
           font.bold: true
           anchors.verticalCenter: parent.verticalCenter
-          width: parent.width - tabGroup.implicitWidth - Style.space(8)
+          width: Math.max(80, parent.width - tabGroup.implicitWidth - infoBtn.implicitWidth - Style.space(12))
           elide: Text.ElideRight
         }
 
@@ -591,6 +592,78 @@ BarWidget {
           onChanged: function(v) {
             root.activeTab = v
             if (v === "history") root.refreshHistory()
+          }
+        }
+
+        Button {
+          id: infoBtn
+          text: "i"
+          tooltipText: strings.t("panel.info.tooltip")
+          bordered: true
+          selected: root.showInfo
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.bodySmall
+          onClicked: root.showInfo = !root.showInfo
+        }
+      }
+
+      // Collapsible About / Support info card
+      Rectangle {
+        visible: root.showInfo
+        width: parent.width
+        height: infoCol.implicitHeight + Style.space(16)
+        radius: Style.cornerRadius
+        color: root.surfaceBg
+        border.width: 1
+        border.color: root.surfaceBorder
+
+        Column {
+          id: infoCol
+          anchors.fill: parent
+          anchors.margins: Style.space(8)
+          spacing: Style.space(6)
+
+          Text {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: strings.t("panel.info.summary")
+            color: Commons.Color.popups.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+
+          Text {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: strings.t("panel.info.help")
+            color: root.dimText
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+
+          Row {
+            spacing: Style.space(8)
+
+            Button {
+              text: strings.t("panel.info.repo")
+              bordered: true
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              onClicked: Qt.openUrlExternally("https://github.com/m3ssage/image2ascii-screensaver")
+            }
+
+            Button {
+              text: strings.t("panel.info.issue")
+              bordered: true
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              onClicked: Qt.openUrlExternally("https://github.com/m3ssage/image2ascii-screensaver/issues/new")
+            }
           }
         }
       }
