@@ -159,25 +159,19 @@ fn save_index(index: &BackupIndex) -> Result<(), String> {
     atomic_write(&index_path(), &json)
 }
 
-/// Snapshot the current screensaver.txt (if it exists and isn't already backed up).
-pub fn backup_current(label: &str) -> Result<Option<BackupEntry>, String> {
-    let target = screensaver_path();
-    if !target.exists() {
-        return Ok(None);
-    }
-    let content = fs::read_to_string(&target)
-        .map_err(|e| format!("cannot read {}: {}", target.display(), e))?;
+/// Record arbitrary art content in the backup history (deduplicated by SHA-256).
+fn record_snapshot(content: &str, label: &str, mark_original_if_first: bool) -> Result<Option<BackupEntry>, String> {
     if content.trim().is_empty() {
         return Ok(None);
     }
 
-    let hash = sha256_hex(&content);
+    let hash = sha256_hex(content);
     let mut index = load_index();
     if let Some(existing) = index.entries.iter().find(|e| e.sha256 == hash) {
         return Ok(Some(existing.clone()));
     }
 
-    let is_original = !index.entries.iter().any(|e| e.is_original);
+    let is_original = mark_original_if_first && !index.entries.iter().any(|e| e.is_original);
     let now = Local::now();
     let stamp = now.format("%Y%m%d-%H%M%S").to_string();
     let slug = if is_original {
@@ -188,9 +182,9 @@ pub fn backup_current(label: &str) -> Result<Option<BackupEntry>, String> {
     let id = format!("{}-{}", stamp, &hash[..8]);
     let filename = format!("{}_{}.txt", id, slug);
     let dest = backups_dir().join(&filename);
-    atomic_write(&dest, &content)?;
+    atomic_write(&dest, content)?;
 
-    let (cols, rows) = measure_art(&content);
+    let (cols, rows) = measure_art(content);
     let entry = BackupEntry {
         id,
         label: if is_original {
@@ -222,6 +216,17 @@ pub fn backup_current(label: &str) -> Result<Option<BackupEntry>, String> {
     Ok(Some(entry))
 }
 
+/// Snapshot the current screensaver.txt (if it exists and isn't already backed up).
+pub fn backup_current(label: &str) -> Result<Option<BackupEntry>, String> {
+    let target = screensaver_path();
+    if !target.exists() {
+        return Ok(None);
+    }
+    let content = fs::read_to_string(&target)
+        .map_err(|e| format!("cannot read {}: {}", target.display(), e))?;
+    record_snapshot(&content, label, true)
+}
+
 pub fn stage_preview(art: &str) -> Result<PathBuf, String> {
     let path = runtime_dir().join("preview.txt");
     atomic_write(&path, art)?;
@@ -229,10 +234,14 @@ pub fn stage_preview(art: &str) -> Result<PathBuf, String> {
 }
 
 pub fn apply_screensaver(art: &str, label: &str) -> Result<(PathBuf, Option<BackupEntry>), String> {
-    let backed_up = backup_current(label)?;
+    // 1. Preserve any existing screensaver.txt before overwriting it.
+    let _ = backup_current("Previous screensaver")?;
+    // 2. Atomically write the new screensaver.
     let target = screensaver_path();
     atomic_write(&target, art)?;
-    Ok((target, backed_up))
+    // 3. Also record the newly applied screensaver immediately in History.
+    let saved = record_snapshot(art, label, false)?;
+    Ok((target, saved))
 }
 
 pub fn list_backups() -> Vec<BackupEntry> {

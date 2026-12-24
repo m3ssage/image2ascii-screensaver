@@ -26,6 +26,7 @@ BarWidget {
   property url lastFileFolder: "file://" + brandingDir
 
   property bool popupOpen: false
+  property bool pickingFile: false
   property string activeTab: "create" // "create" | "gallery" | "history"
   property bool initialized: false
 
@@ -146,7 +147,7 @@ BarWidget {
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   function close() {
-    popupOpen = false
+    if (!root.pickingFile) popupOpen = false
   }
 
   function parseJson(raw) {
@@ -357,6 +358,24 @@ BarWidget {
     onTriggered: root.triggerRender()
   }
 
+  Timer {
+    id: reopenTimer
+    interval: 80
+    repeat: false
+    onTriggered: root.popupOpen = true
+  }
+
+  function openFilePicker() {
+    root.pickingFile = true
+    fileDialog.open()
+  }
+
+  function reopenAfterDialog() {
+    root.pickingFile = false
+    root.popupOpen = true
+    reopenTimer.restart()
+  }
+
   FileDialog {
     id: fileDialog
     title: strings.t("panel.source.choose")
@@ -373,6 +392,10 @@ BarWidget {
         root.lastFileFolder = "file://" + clean.slice(0, slash)
       }
       root.selectLocalFile(selectedFile, "")
+      root.reopenAfterDialog()
+    }
+    onRejected: {
+      root.reopenAfterDialog()
     }
   }
 
@@ -590,7 +613,7 @@ BarWidget {
             foreground: Commons.Color.popups.text
             accent: Commons.Color.accent
             fontSize: Style.font.bodySmall
-            onClicked: fileDialog.open()
+            onClicked: root.openFilePicker()
           }
 
           Button {
