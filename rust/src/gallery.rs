@@ -18,7 +18,7 @@ const PLUGIN_ID: &str = "m3ssage.image2ascii-screensaver";
 const MAX_DOWNLOAD_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_SEARCH_JSON_BYTES: u64 = 1024 * 1024;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
-const USER_AGENT: &str = "image2ascii-screensaver/0.1 (Omarchy plugin; https://github.com/m3ssage/image2ascii-screensaver)";
+const USER_AGENT: &str = "image2ascii-screensaver/1.0 (Omarchy plugin; https://github.com/m3ssage/image2ascii-screensaver)";
 
 fn build_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
