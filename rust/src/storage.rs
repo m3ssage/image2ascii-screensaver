@@ -318,10 +318,28 @@ pub fn delete_backup(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn stock_logo_path() -> Option<PathBuf> {
+    if let Ok(omarchy_path) = std::env::var("OMARCHY_PATH") {
+        let p = PathBuf::from(omarchy_path).join("logo.txt");
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    let fallback = PathBuf::from("/usr/share/omarchy/logo.txt");
+    if fallback.exists() {
+        return Some(fallback);
+    }
+    None
+}
+
 pub fn reset_stock() -> Result<Option<BackupEntry>, String> {
     let backed_up = backup_current("Before stock reset")?;
     let target = screensaver_path();
-    if target.exists() {
+    if let Some(stock) = stock_logo_path() {
+        let content = fs::read_to_string(&stock)
+            .map_err(|e| format!("cannot read stock logo {}: {}", stock.display(), e))?;
+        atomic_write(&target, &content)?;
+    } else if target.exists() {
         fs::remove_file(&target)
             .map_err(|e| format!("cannot remove {}: {}", target.display(), e))?;
     }

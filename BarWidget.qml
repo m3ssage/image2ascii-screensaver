@@ -475,6 +475,9 @@ BarWidget {
       } else if (kind === "reset") {
         root.setStatus(strings.t("panel.status.reset"), false)
         root.refreshHistory()
+        if (root.imagePath === root.currentScreensaverPath) {
+          root.triggerRender()
+        }
       }
     }
   }
