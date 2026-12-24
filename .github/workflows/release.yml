@@ -1,0 +1,51 @@
+name: Publish Release Branch
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Run unit tests
+        working-directory: rust
+        run: cargo test --locked
+
+      - name: Build release binary (linux-x86_64)
+        working-directory: rust
+        run: cargo build --release --locked
+
+      - name: Stage self-contained plugin tree
+        run: |
+          rm -rf dist
+          mkdir -p dist/bin
+          cp manifest.json BarWidget.qml README.md LICENSE dist/
+          cp -r i18n presets dist/
+          cp rust/target/release/image2ascii-screensaver dist/bin/image2ascii-screensaver
+          chmod +x dist/bin/image2ascii-screensaver
+
+      - name: Publish to release branch
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: release
+          publish_dir: ./dist
+          force_orphan: true
+          commit_message: "release: build ${{ github.sha }}"
