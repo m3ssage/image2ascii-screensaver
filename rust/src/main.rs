@@ -14,7 +14,10 @@ use serde::Serialize;
 
 use crate::dither::DitherMode;
 use crate::filters::FilterSpec;
-use crate::render::{load_image, render_image, Background, RenderMode, RenderOptions};
+use crate::render::{
+    is_text_file, load_image, render_image, render_text_file, Background, RenderMode, RenderOptions,
+    RenderOutput,
+};
 
 #[derive(Parser)]
 #[command(
@@ -229,24 +232,33 @@ fn print_json<T: Serialize>(value: &T) {
     }
 }
 
+fn render_source(args: &RenderArgs) -> Result<RenderOutput, String> {
+    let opts = args.to_options();
+    if is_text_file(&args.image) {
+        render_text_file(&args.image, &opts)
+    } else {
+        let img = load_image(&args.image)?;
+        Ok(render_image(&img, &opts))
+    }
+}
+
 fn run() -> Result<(), String> {
     let cli = Cli::parse();
 
     match cli.command {
         Command::Render(args) => {
-            let img = load_image(&args.image)?;
-            let out = render_image(&img, &args.to_options());
+            let out = render_source(&args)?;
             print_json(&serde_json::json!({
                 "ok": true,
                 "art": out.art,
                 "cols": out.cols,
                 "rows": out.rows,
                 "warnings": out.warnings,
+                "is_text": out.is_text,
             }));
         }
         Command::Preview(args) => {
-            let img = load_image(&args.image)?;
-            let out = render_image(&img, &args.to_options());
+            let out = render_source(&args)?;
             let draft = storage::stage_preview(&out.art)?;
             print_json(&serde_json::json!({
                 "ok": true,
@@ -254,11 +266,11 @@ fn run() -> Result<(), String> {
                 "cols": out.cols,
                 "rows": out.rows,
                 "warnings": out.warnings,
+                "is_text": out.is_text,
             }));
         }
         Command::Apply(args) => {
-            let img = load_image(&args.image)?;
-            let out = render_image(&img, &args.to_options());
+            let out = render_source(&args)?;
             let (target, backup) = storage::apply_screensaver(&out.art, &args.effective_label())?;
             print_json(&serde_json::json!({
                 "ok": true,
@@ -267,6 +279,7 @@ fn run() -> Result<(), String> {
                 "rows": out.rows,
                 "warnings": out.warnings,
                 "backup": backup,
+                "is_text": out.is_text,
             }));
         }
         Command::Backups { action } => match action {
@@ -449,5 +462,30 @@ mod tests {
         assert_eq!(lines.len(), 20);
         assert!(lines.iter().all(|l| l.chars().count() == 60));
         assert!(out.art.chars().any(|c| c > '\u{2800}'));
+    }
+
+    #[test]
+    fn text_file_passthrough_and_pan_work() {
+        let tmp = std::env::temp_dir().join("image2ascii_test_art.txt");
+        std::fs::write(&tmp, "  /\\  \n /  \\ \n/____\\\n").unwrap();
+        let out = render_text_file(&tmp, &RenderOptions::default()).unwrap();
+        assert!(out.is_text);
+        assert_eq!(out.cols, 6);
+        assert_eq!(out.rows, 3);
+        assert!(out.art.contains("/____\\"));
+
+        let panned = render_text_file(
+            &tmp,
+            &RenderOptions {
+                width: 20,
+                height: Some(10),
+                pan_x: 0.1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(panned.cols, 20);
+        assert_eq!(panned.rows, 10);
+        let _ = std::fs::remove_file(&tmp);
     }
 }

@@ -75,6 +75,115 @@ pub struct RenderOutput {
     pub cols: u32,
     pub rows: u32,
     pub warnings: Vec<String>,
+    pub is_text: bool,
+}
+
+pub fn is_text_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
+        Some("txt" | "asc" | "ans" | "art" | "nfo")
+    )
+}
+
+/// Strip ANSI CSI escape sequences so `.ans` or coloured text files load cleanly
+/// as plain UTF-8 for `omarchy-screensaver`.
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && matches!(chars.peek(), Some('[')) {
+            chars.next();
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if ch != '\r' {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Load a plain-text / ASCII / Braille file directly without re-rasterising it.
+/// When pan is zero, returns the exact file content verbatim; when panned,
+/// repositions it inside the target `(cols x rows)` screensaver frame.
+pub fn render_text_file(path: &Path, opts: &RenderOptions) -> Result<RenderOutput, String> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read text file {}: {}", path.display(), e))?;
+    let clean = strip_ansi(&raw);
+    let src_lines: Vec<Vec<char>> = clean.lines().map(|l| l.chars().collect()).collect();
+    if src_lines.is_empty() {
+        return Err("text file is empty".into());
+    }
+
+    let src_rows = src_lines.len();
+    let src_cols = src_lines.iter().map(|l| l.len()).max().unwrap_or(0);
+
+    let panned = opts.pan_x.abs() > 1e-4 || opts.pan_y.abs() > 1e-4;
+    if !panned {
+        let mut art = clean;
+        if !art.ends_with('\n') {
+            art.push('\n');
+        }
+        return Ok(RenderOutput {
+            art,
+            cols: src_cols as u32,
+            rows: src_rows as u32,
+            warnings: Vec::new(),
+            is_text: true,
+        });
+    }
+
+    let target_cols = opts.width.clamp(10, 320) as usize;
+    let target_rows = opts
+        .height
+        .unwrap_or(src_rows.max(12) as u32)
+        .clamp(4, 160) as usize;
+
+    let uses_braille = clean
+        .chars()
+        .any(|c| ('\u{2800}'..='\u{28FF}').contains(&c));
+    let fill = if uses_braille { '\u{2800}' } else { ' ' };
+
+    let mut grid = vec![vec![fill; target_cols]; target_rows];
+    let x0 = ((target_cols as f64 - src_cols as f64) * 0.5
+        + opts.pan_x * target_cols as f64)
+        .round() as isize;
+    let y0 = ((target_rows as f64 - src_rows as f64) * 0.5
+        + opts.pan_y * target_rows as f64)
+        .round() as isize;
+
+    for (sy, row) in src_lines.iter().enumerate() {
+        let dy = y0 + sy as isize;
+        if dy < 0 || dy >= target_rows as isize {
+            continue;
+        }
+        for (sx, &ch) in row.iter().enumerate() {
+            let dx = x0 + sx as isize;
+            if dx < 0 || dx >= target_cols as isize {
+                continue;
+            }
+            if ch != ' ' || !uses_braille {
+                grid[dy as usize][dx as usize] = ch;
+            }
+        }
+    }
+
+    let lines: Vec<String> = grid
+        .into_iter()
+        .map(|row| row.into_iter().collect())
+        .collect();
+
+    Ok(RenderOutput {
+        art: lines.join("\n") + "\n",
+        cols: target_cols as u32,
+        rows: target_rows as u32,
+        warnings: Vec::new(),
+        is_text: true,
+    })
 }
 
 const BRAILLE_BITS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
@@ -333,6 +442,7 @@ pub fn render_image(img: &RgbaImage, opts: &RenderOptions) -> RenderOutput {
         cols,
         rows,
         warnings,
+        is_text: false,
     }
 }
 

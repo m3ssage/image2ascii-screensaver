@@ -21,6 +21,7 @@ BarWidget {
   readonly property string pluginDir: decodeURIComponent(String(Qt.resolvedUrl(".")).replace(/^file:\/\//, "")).replace(/\/$/, "")
   readonly property string binPath: pluginDir + "/bin/image2ascii-screensaver"
   readonly property string presetsDir: pluginDir + "/presets"
+  readonly property string currentScreensaverPath: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/omarchy/branding/screensaver.txt"
 
   property bool popupOpen: false
   property string activeTab: "create" // "create" | "gallery" | "history"
@@ -93,6 +94,7 @@ BarWidget {
   property int artCols: 0
   property int artRows: 0
   property var artWarnings: []
+  property bool sourceIsText: false
   property bool rendering: false
   property bool renderQueued: false
 
@@ -356,7 +358,11 @@ BarWidget {
   FileDialog {
     id: fileDialog
     title: strings.t("panel.source.choose")
-    nameFilters: ["Images (*.png *.jpg *.jpeg *.webp *.gif *.bmp *.ico *.svg)", "All files (*)"]
+    nameFilters: [
+      "Images & ASCII (*.png *.jpg *.jpeg *.webp *.gif *.bmp *.ico *.svg *.tiff *.tif *.tga *.pnm *.ppm *.pgm *.qoi *.txt *.asc *.ans *.art)",
+      "Text art (*.txt *.asc *.ans *.art)",
+      "All files (*)"
+    ]
     onAccepted: root.selectLocalFile(selectedFile, "")
   }
 
@@ -378,6 +384,7 @@ BarWidget {
         root.artCols = Number(parsed.cols || 0)
         root.artRows = Number(parsed.rows || 0)
         root.artWarnings = Array.isArray(parsed.warnings) ? parsed.warnings : []
+        root.sourceIsText = !!parsed.is_text
       } else {
         var msg = parsed && parsed.error ? String(parsed.error) : (root.renderStderr.trim() || strings.t("panel.error.binaryMissing"))
         root.setStatus(strings.t("panel.error.generic").arg(msg), true)
@@ -576,6 +583,16 @@ BarWidget {
             onClicked: fileDialog.open()
           }
 
+          Button {
+            id: currentBtn
+            text: strings.t("panel.source.current")
+            bordered: true
+            foreground: Commons.Color.popups.text
+            accent: Commons.Color.accent
+            fontSize: Style.font.bodySmall
+            onClicked: root.selectLocalFile(root.currentScreensaverPath, "screensaver.txt")
+          }
+
           Text {
             textFormat: Text.PlainText
             text: root.imageLabel !== "" ? root.imageLabel : strings.t("panel.source.none")
@@ -583,7 +600,7 @@ BarWidget {
             font.family: Style.font.family
             font.pixelSize: Style.font.bodySmall
             elide: Text.ElideMiddle
-            width: Math.max(40, parent.width - chooseBtn.implicitWidth - zoomControls.implicitWidth - Style.space(12))
+            width: Math.max(40, parent.width - chooseBtn.implicitWidth - currentBtn.implicitWidth - zoomControls.implicitWidth - Style.space(18))
             anchors.verticalCenter: parent.verticalCenter
           }
 
@@ -593,6 +610,7 @@ BarWidget {
             anchors.verticalCenter: parent.verticalCenter
 
             Button {
+              visible: !root.sourceIsText
               text: "−"
               bordered: true
               foreground: Commons.Color.popups.text
@@ -602,6 +620,7 @@ BarWidget {
             }
 
             Text {
+              visible: !root.sourceIsText
               textFormat: Text.PlainText
               text: Commons.I18n.formatNumber(Math.round(root.zoom * 100)) + "%"
               color: Commons.Color.popups.text
@@ -611,6 +630,7 @@ BarWidget {
             }
 
             Button {
+              visible: !root.sourceIsText
               text: "+"
               bordered: true
               foreground: Commons.Color.popups.text
@@ -741,8 +761,21 @@ BarWidget {
           font.pixelSize: Style.font.caption
         }
 
+        // Text-art note when viewing a .txt/.asc file directly
+        Text {
+          visible: root.sourceIsText
+          width: parent.width
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+          text: strings.t("panel.source.textNote")
+          color: root.dimText
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+        }
+
         // Mode + Dither
         Row {
+          visible: !root.sourceIsText
           width: parent.width
           spacing: Style.space(12)
 
@@ -805,6 +838,7 @@ BarWidget {
 
         // Quick toggles + Tone drawer toggle
         Row {
+          visible: !root.sourceIsText
           width: parent.width
           spacing: Style.space(14)
 
@@ -863,7 +897,7 @@ BarWidget {
 
         // Collapsible Tone & Transform drawer
         Column {
-          visible: root.showAdjust
+          visible: !root.sourceIsText && root.showAdjust
           width: parent.width
           spacing: Style.space(6)
 
