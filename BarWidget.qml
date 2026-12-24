@@ -434,7 +434,14 @@ BarWidget {
         return
       }
       if (kind === "presets") {
-        root.presetItems = Array.isArray(parsed.items) ? parsed.items : []
+        var items = Array.isArray(parsed.items) ? parsed.items : []
+        // Put the Omarchy logo first in the gallery.
+        items.sort(function(a, b) {
+          if (a.id === "local:omarchy") return -1
+          if (b.id === "local:omarchy") return 1
+          return 0
+        })
+        root.presetItems = items
         if (root.imagePath === "" && root.presetItems.length > 0 && root.presetItems[0].path) {
           root.selectLocalFile(root.presetItems[0].path, root.presetItems[0].title)
         }
@@ -664,15 +671,17 @@ BarWidget {
             text: root.artText !== "" ? root.artText : strings.t("panel.source.drop")
             color: root.artText !== "" ? Commons.Color.foreground : root.dimText
             font.family: Style.font.family
-            font.pixelSize: {
-              if (root.artText === "" || root.artCols <= 0 || root.artRows <= 0)
-                return Style.font.bodySmall
-              var byW = (previewBox.width - Style.space(8)) / (root.artCols * 0.6)
-              var byH = (previewBox.height - Style.space(8)) / (root.artRows * 1.12)
-              return Math.max(3, Math.min(12, Math.min(byW, byH)))
-            }
-            lineHeight: 1.05
+            font.pixelSize: root.artText !== "" ? 10 : Style.font.bodySmall
+            lineHeight: 1.0
             horizontalAlignment: Text.AlignLeft
+            transformOrigin: Item.Center
+            scale: {
+              if (root.artText === "" || paintedWidth <= 0 || paintedHeight <= 0)
+                return 1.0
+              var sx = (previewBox.width - Style.space(12)) / paintedWidth
+              var sy = (previewBox.height - Style.space(12)) / paintedHeight
+              return Math.min(1.5, Math.min(sx, sy))
+            }
           }
 
           // Subtle overlay hint / rendering indicator
