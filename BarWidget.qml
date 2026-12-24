@@ -1,16 +1,17 @@
 import QtQuick
 import QtQuick.Dialogs
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
 // Image2ASCII Screensaver Studio
-// Opens a fullscreen OverlayWindow matching the active monitor's exact size
-// and character grid. Drag to pan, scroll to zoom, tweak renderer/dither/tone
-// live, preview with omarchy-launch-screensaver, and apply atomically to
-// ~/.config/omarchy/branding/screensaver.txt with automatic backup history.
+// Compact PopupCard whose preview canvas matches the active monitor's exact
+// aspect ratio. Drag to pan and scroll to zoom the image freely across the
+// entire screensaver canvas, tweak renderer/dither/tone live, preview with
+// omarchy-launch-screensaver, and apply atomically with automatic backups.
 BarWidget {
   id: root
   moduleName: "m3ssage.image2ascii-screensaver"
@@ -21,9 +22,7 @@ BarWidget {
   readonly property string binPath: pluginDir + "/bin/image2ascii-screensaver"
   readonly property string presetsDir: pluginDir + "/presets"
 
-  property bool editorOpen: false
-  property bool pickingFile: false
-  property bool hudVisible: true
+  property bool popupOpen: false
   property string activeTab: "create" // "create" | "gallery" | "history"
   property bool initialized: false
 
@@ -31,11 +30,31 @@ BarWidget {
   property string imagePath: ""
   property string imageLabel: ""
 
-  // Viewport framing (replaces manual width slider).
+  // Monitor-proportioned screensaver canvas geometry.
+  readonly property real monitorWidth: {
+    var m = Hyprland.focusedMonitor
+    if (m && m.width > 0) return m.width
+    if (Quickshell.screens.length > 0 && Quickshell.screens[0].width > 0)
+      return Quickshell.screens[0].width
+    return 1920
+  }
+  readonly property real monitorHeight: {
+    var m = Hyprland.focusedMonitor
+    if (m && m.height > 0) return m.height
+    if (Quickshell.screens.length > 0 && Quickshell.screens[0].height > 0)
+      return Quickshell.screens[0].height
+    return 1080
+  }
+  readonly property real monitorAspect: Math.max(0.5, Math.min(3.0, monitorWidth / Math.max(1, monitorHeight)))
+
+  // Fixed screensaver grid matching the monitor's proportions (no width slider needed).
+  readonly property int targetCols: 120
+  readonly property int targetRows: Math.max(12, Math.min(80, Math.round(targetCols / monitorAspect * 0.5)))
+
+  // Viewport framing: zoom expands across the whole screensaver canvas.
   property real zoom: 1.0
   property real panX: 0.0
   property real panY: 0.0
-  readonly property int canvasFontSize: 14
 
   // Renderer options.
   property string renderMode: "braille"
@@ -92,45 +111,19 @@ BarWidget {
     Commons.Color.popups.text.r,
     Commons.Color.popups.text.g,
     Commons.Color.popups.text.b,
-    0.07
+    0.06
   )
   readonly property color surfaceBorder: Qt.rgba(
     Commons.Color.popups.text.r,
     Commons.Color.popups.text.g,
     Commons.Color.popups.text.b,
-    0.18
+    0.16
   )
-  readonly property color dockBg: Qt.rgba(
-    Commons.Color.popups.background.r,
-    Commons.Color.popups.background.g,
-    Commons.Color.popups.background.b,
-    0.92
-  )
-
-  // Character metrics matching the fullscreen monitor canvas.
-  FontMetrics {
-    id: canvasMetrics
-    font.family: Style.font.family
-    font.pixelSize: root.canvasFontSize
-  }
-
-  readonly property real cellWidth: Math.max(6, canvasMetrics.advanceWidth("M"))
-  readonly property real cellHeight: Math.max(10, canvasMetrics.height)
-  readonly property real measuredFontRatio: Math.max(0.25, Math.min(1.5, cellWidth / cellHeight))
-  readonly property int targetCols: {
-    var w = overlay.width > 100 ? overlay.width : 1280
-    return Math.max(24, Math.min(260, Math.floor((w - Style.space(24)) / cellWidth)))
-  }
-  readonly property int targetRows: {
-    var h = overlay.height > 100 ? overlay.height : 720
-    return Math.max(10, Math.min(130, Math.floor((h - Style.space(24)) / cellHeight)))
-  }
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   function close() {
-    editorOpen = false
-    pickingFile = false
+    popupOpen = false
   }
 
   function parseJson(raw) {
@@ -153,7 +146,7 @@ BarWidget {
     args.push("--dither", root.ditherMode)
     args.push("--width", String(root.targetCols))
     args.push("--height", String(root.targetRows))
-    args.push("--font-ratio", Number(root.measuredFontRatio).toFixed(4))
+    args.push("--font-ratio", "0.5")
     args.push("--zoom", Number(root.zoom).toFixed(3))
     args.push("--pan-x", Number(root.panX).toFixed(4))
     args.push("--pan-y", Number(root.panY).toFixed(4))
@@ -218,11 +211,6 @@ BarWidget {
     root.activeTab = "create"
     root.setStatus("", false)
     root.triggerRender()
-  }
-
-  function openFilePicker() {
-    root.pickingFile = true
-    fileDialog.open()
   }
 
   function runPreview() {
@@ -329,21 +317,15 @@ BarWidget {
     root.scheduleRender()
   }
 
-  onEditorOpenChanged: {
-    if (editorOpen) {
-      root.hudVisible = true
+  onPopupOpenChanged: {
+    if (popupOpen) {
       if (!root.initialized) {
         root.initialized = true
         root.loadPresets()
-      } else if (root.imagePath !== "") {
-        root.scheduleRender()
       }
       root.refreshHistory()
     }
   }
-
-  onTargetColsChanged: if (root.editorOpen && root.imagePath !== "") root.scheduleRender()
-  onTargetRowsChanged: if (root.editorOpen && root.imagePath !== "") root.scheduleRender()
 
   Timer {
     id: renderDebounce
@@ -356,13 +338,7 @@ BarWidget {
     id: fileDialog
     title: strings.t("panel.source.choose")
     nameFilters: ["Images (*.png *.jpg *.jpeg *.webp *.gif *.bmp *.ico *.svg)", "All files (*)"]
-    onAccepted: {
-      root.pickingFile = false
-      root.selectLocalFile(selectedFile, "")
-    }
-    onRejected: {
-      root.pickingFile = false
-    }
+    onAccepted: root.selectLocalFile(selectedFile, "")
   }
 
   Process {
@@ -499,794 +475,799 @@ BarWidget {
     tooltipText: strings.t("bar.tooltip")
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.LeftButton) {
-        root.editorOpen = !root.editorOpen
+        root.popupOpen = !root.popupOpen
       }
     }
   }
 
-  // ---- FULLSCREEN MONITOR-SIZED EDITOR OVERLAY ---------------------------
-  OverlayWindow {
-    id: overlay
-    shown: root.editorOpen && !root.pickingFile
+  PopupCard {
+    id: popup
+    anchorItem: root
+    bar: root.bar
+    owner: root
+    open: root.popupOpen
+    contentWidth: popup.fittedContentWidth(Style.space(560))
+    contentHeight: popup.fittedContentHeight(mainColumn.implicitHeight)
 
-    Rectangle {
-      id: stage
-      anchors.fill: parent
-      color: Commons.Color.background
-      focus: root.editorOpen && !root.pickingFile && !searchField.activeFocus
+    Column {
+      id: mainColumn
+      width: parent.width
+      spacing: Style.space(10)
 
-      Keys.onEscapePressed: root.close()
-      Keys.onPressed: function(event) {
-        if (searchField.activeFocus) return
-        if (event.key === Qt.Key_Plus || event.key === Qt.Key_Equal) {
-          root.zoomBy(1.12)
-          event.accepted = true
-        } else if (event.key === Qt.Key_Minus) {
-          root.zoomBy(1.0 / 1.12)
-          event.accepted = true
-        } else if (event.key === Qt.Key_0) {
-          root.resetView()
-          event.accepted = true
-        } else if (event.key === Qt.Key_H) {
-          root.hudVisible = !root.hudVisible
-          event.accepted = true
+      // Header + Tabs
+      Row {
+        width: parent.width
+        spacing: Style.space(8)
+
+        Text {
+          textFormat: Text.PlainText
+          text: strings.t("panel.title")
+          color: Commons.Color.popups.text
+          font.family: Style.font.family
+          font.pixelSize: Style.font.subtitle
+          font.bold: true
+          anchors.verticalCenter: parent.verticalCenter
+          width: parent.width - tabGroup.implicitWidth - Style.space(8)
+          elide: Text.ElideRight
         }
-      }
 
-      // Drag-and-drop image files anywhere onto the fullscreen canvas.
-      DropArea {
-        id: dropArea
-        anchors.fill: parent
-        onDropped: function(drop) {
-          if (drop.hasUrls && drop.urls.length > 0) {
-            root.selectLocalFile(drop.urls[0], "")
+        ButtonGroup {
+          id: tabGroup
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.bodySmall
+          value: root.activeTab
+          options: [
+            { value: "create", label: strings.t("panel.tab.create") },
+            { value: "gallery", label: strings.t("panel.tab.gallery") },
+            { value: "history", label: strings.t("panel.tab.history") }
+          ]
+          onChanged: function(v) {
+            root.activeTab = v
+            if (v === "history") root.refreshHistory()
           }
         }
       }
 
-      // Fullscreen 1:1 ASCII canvas with drag-to-pan and scroll-to-zoom.
-      MouseArea {
-        id: canvasDrag
-        anchors.fill: parent
-        acceptedButtons: Qt.LeftButton
-        cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+      // ---- EDIT TAB ------------------------------------------------------
+      Column {
+        visible: root.activeTab === "create"
+        width: parent.width
+        spacing: Style.space(8)
 
-        property real lastX: 0
-        property real lastY: 0
-
-        onPressed: function(mouse) {
-          lastX = mouse.x
-          lastY = mouse.y
-          stage.forceActiveFocus()
-        }
-        onPositionChanged: function(mouse) {
-          if (!pressed || root.imagePath === "") return
-          var dx = mouse.x - lastX
-          var dy = mouse.y - lastY
-          lastX = mouse.x
-          lastY = mouse.y
-          root.panX = Math.max(-1.5, Math.min(1.5, root.panX + dx / Math.max(1, stage.width)))
-          root.panY = Math.max(-1.5, Math.min(1.5, root.panY + dy / Math.max(1, stage.height)))
-          root.scheduleRender()
-        }
-        onDoubleClicked: root.resetView()
-        onWheel: function(wheel) {
-          if (root.imagePath === "") return
-          var factor = wheel.angleDelta.y > 0 ? 1.12 : (1.0 / 1.12)
-          root.zoomBy(factor)
-        }
-      }
-
-      Text {
-        id: artDisplay
-        anchors.centerIn: parent
-        textFormat: Text.PlainText
-        text: root.artText !== "" ? root.artText : strings.t("panel.source.drop")
-        color: root.artText !== "" ? Commons.Color.foreground : root.dimText
-        font.family: Style.font.family
-        font.pixelSize: root.artText !== "" ? root.canvasFontSize : Style.font.subtitle
-        lineHeightMode: Text.FixedHeight
-        lineHeight: root.cellHeight
-        horizontalAlignment: Text.AlignLeft
-      }
-
-      // Drop border indicator
-      Rectangle {
-        visible: dropArea.containsDrag
-        anchors.fill: parent
-        anchors.margins: Style.space(8)
-        color: "transparent"
-        border.width: 2
-        border.color: Commons.Color.accent
-        radius: Style.cornerRadius
-      }
-
-      // Top status pill (zoom, grid size, HUD toggle, close)
-      Rectangle {
-        id: topBar
-        anchors.top: parent.top
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.topMargin: Style.space(16)
-        height: topRow.implicitHeight + Style.space(12)
-        width: topRow.implicitWidth + Style.space(20)
-        radius: Style.cornerRadius
-        color: root.dockBg
-        border.width: 1
-        border.color: root.surfaceBorder
-
+        // Source row + zoom controls
         Row {
-          id: topRow
-          anchors.centerIn: parent
-          spacing: Style.space(10)
+          width: parent.width
+          spacing: Style.space(6)
+
+          Button {
+            id: chooseBtn
+            text: strings.t("panel.source.choose")
+            bordered: true
+            foreground: Commons.Color.popups.text
+            accent: Commons.Color.accent
+            fontSize: Style.font.bodySmall
+            onClicked: fileDialog.open()
+          }
 
           Text {
             textFormat: Text.PlainText
-            text: Commons.I18n.formatNumber(Math.round(root.zoom * 100)) + "%  •  "
-              + Commons.I18n.formatNumber(root.targetCols) + "×" + Commons.I18n.formatNumber(root.targetRows)
-              + (root.rendering ? "  •  " + strings.t("panel.status.rendering") : "")
-            color: Commons.Color.popups.text
+            text: root.imageLabel !== "" ? root.imageLabel : strings.t("panel.source.none")
+            color: root.imageLabel !== "" ? Commons.Color.popups.text : root.dimText
             font.family: Style.font.family
-            font.pixelSize: Style.font.caption
+            font.pixelSize: Style.font.bodySmall
+            elide: Text.ElideMiddle
+            width: Math.max(40, parent.width - chooseBtn.implicitWidth - zoomControls.implicitWidth - Style.space(12))
             anchors.verticalCenter: parent.verticalCenter
           }
 
+          Row {
+            id: zoomControls
+            spacing: Style.space(4)
+            anchors.verticalCenter: parent.verticalCenter
+
+            Button {
+              text: "−"
+              bordered: true
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              onClicked: root.zoomBy(1.0 / 1.15)
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              text: Commons.I18n.formatNumber(Math.round(root.zoom * 100)) + "%"
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              anchors.verticalCenter: parent.verticalCenter
+            }
+
+            Button {
+              text: "+"
+              bordered: true
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              onClicked: root.zoomBy(1.15)
+            }
+
+            Button {
+              text: strings.t("panel.canvas.fit")
+              bordered: true
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              onClicked: root.resetView()
+            }
+          }
+        }
+
+        // Monitor-proportioned interactive canvas (drag to pan, scroll to zoom
+        // freely across the entire screensaver frame)
+        Rectangle {
+          id: previewBox
+          width: parent.width
+          height: Math.max(Style.space(180), Math.min(Style.space(340), Math.round(width / root.monitorAspect)))
+          radius: Style.cornerRadius
+          color: Commons.Color.background
+          border.width: dropArea.containsDrag ? 2 : 1
+          border.color: dropArea.containsDrag ? Commons.Color.accent : root.surfaceBorder
+          clip: true
+
+          DropArea {
+            id: dropArea
+            anchors.fill: parent
+            onDropped: function(drop) {
+              if (drop.hasUrls && drop.urls.length > 0) {
+                root.selectLocalFile(drop.urls[0], "")
+              }
+            }
+          }
+
+          MouseArea {
+            id: canvasDrag
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+
+            property real lastX: 0
+            property real lastY: 0
+
+            onPressed: function(mouse) {
+              lastX = mouse.x
+              lastY = mouse.y
+            }
+            onPositionChanged: function(mouse) {
+              if (!pressed || root.imagePath === "") return
+              var dx = mouse.x - lastX
+              var dy = mouse.y - lastY
+              lastX = mouse.x
+              lastY = mouse.y
+              root.panX = Math.max(-1.5, Math.min(1.5, root.panX + dx / Math.max(1, previewBox.width)))
+              root.panY = Math.max(-1.5, Math.min(1.5, root.panY + dy / Math.max(1, previewBox.height)))
+              root.scheduleRender()
+            }
+            onDoubleClicked: root.resetView()
+            onWheel: function(wheel) {
+              if (root.imagePath === "") return
+              var factor = wheel.angleDelta.y > 0 ? 1.12 : (1.0 / 1.12)
+              root.zoomBy(factor)
+            }
+          }
+
           Text {
-            visible: root.hudVisible
+            id: previewText
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: root.artText !== "" ? root.artText : strings.t("panel.source.drop")
+            color: root.artText !== "" ? Commons.Color.foreground : root.dimText
+            font.family: Style.font.family
+            font.pixelSize: {
+              if (root.artText === "" || root.artCols <= 0 || root.artRows <= 0)
+                return Style.font.bodySmall
+              var byW = (previewBox.width - Style.space(8)) / (root.artCols * 0.6)
+              var byH = (previewBox.height - Style.space(8)) / (root.artRows * 1.12)
+              return Math.max(3, Math.min(12, Math.min(byW, byH)))
+            }
+            lineHeight: 1.05
+            horizontalAlignment: Text.AlignLeft
+          }
+
+          // Subtle overlay hint / rendering indicator
+          Text {
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            anchors.margins: Style.space(6)
             textFormat: Text.PlainText
             text: strings.t("panel.canvas.hint")
             color: root.dimText
+            opacity: 0.75
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
-            anchors.verticalCenter: parent.verticalCenter
+          }
+
+          Text {
+            visible: root.rendering
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: Style.space(6)
+            textFormat: Text.PlainText
+            text: strings.t("panel.status.rendering")
+            color: Commons.Color.accent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+        }
+
+        // Warnings from crop/renderer
+        Text {
+          visible: root.artWarnings.length > 0
+          width: parent.width
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+          text: root.artWarnings.join(" • ")
+          color: root.dimText
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+        }
+
+        // Mode + Dither
+        Row {
+          width: parent.width
+          spacing: Style.space(12)
+
+          Row {
+            spacing: Style.space(6)
+            Text {
+              textFormat: Text.PlainText
+              text: strings.t("panel.mode.label")
+              color: root.dimText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              anchors.verticalCenter: parent.verticalCenter
+            }
+            ButtonGroup {
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              value: root.renderMode
+              options: [
+                { value: "braille", label: strings.t("panel.mode.braille") },
+                { value: "block", label: strings.t("panel.mode.block") },
+                { value: "ramp", label: strings.t("panel.mode.ramp") },
+                { value: "edges", label: strings.t("panel.mode.edges") }
+              ]
+              onChanged: function(v) {
+                root.renderMode = v
+                root.scheduleRender()
+              }
+            }
+          }
+
+          Row {
+            visible: root.renderMode !== "edges"
+            spacing: Style.space(6)
+            Text {
+              textFormat: Text.PlainText
+              text: strings.t("panel.dither.label")
+              color: root.dimText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              anchors.verticalCenter: parent.verticalCenter
+            }
+            ButtonGroup {
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              value: root.ditherMode
+              options: [
+                { value: "diffusion", label: strings.t("panel.dither.diffusion") },
+                { value: "ordered", label: strings.t("panel.dither.ordered") },
+                { value: "none", label: strings.t("panel.dither.none") }
+              ]
+              onChanged: function(v) {
+                root.ditherMode = v
+                root.scheduleRender()
+              }
+            }
+          }
+        }
+
+        // Quick toggles + Tone drawer toggle
+        Row {
+          width: parent.width
+          spacing: Style.space(14)
+
+          Row {
+            spacing: Style.space(6)
+            ToggleSwitch {
+              checked: root.autoCrop
+              trackHeight: 16
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              onToggled: {
+                root.autoCrop = !root.autoCrop
+                root.scheduleRender()
+              }
+            }
+            Text {
+              textFormat: Text.PlainText
+              text: strings.t("panel.crop.label")
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              anchors.verticalCenter: parent.verticalCenter
+            }
+          }
+
+          Row {
+            spacing: Style.space(6)
+            ToggleSwitch {
+              checked: root.invertTone
+              trackHeight: 16
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              onToggled: {
+                root.invertTone = !root.invertTone
+                root.scheduleRender()
+              }
+            }
+            Text {
+              textFormat: Text.PlainText
+              text: strings.t("panel.invert.label")
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              anchors.verticalCenter: parent.verticalCenter
+            }
           }
 
           Button {
-            text: strings.t("panel.canvas.fit")
-            bordered: true
-            foreground: Commons.Color.popups.text
+            text: (root.showAdjust ? "▾ " : "▸ ") + strings.t("panel.adjust.toggle")
+            foreground: root.dimText
             accent: Commons.Color.accent
             fontSize: Style.font.caption
-            onClicked: root.resetView()
+            onClicked: root.showAdjust = !root.showAdjust
+          }
+        }
+
+        // Collapsible Tone & Transform drawer
+        Column {
+          visible: root.showAdjust
+          width: parent.width
+          spacing: Style.space(6)
+
+          Row {
+            width: parent.width
+            spacing: Style.space(8)
+            Text {
+              textFormat: Text.PlainText
+              text: strings.t("panel.adjust.brightness")
+              color: root.dimText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              width: Style.space(72)
+              anchors.verticalCenter: parent.verticalCenter
+            }
+            PanelSlider {
+              bar: root.bar
+              width: parent.width - Style.space(120)
+              minimum: 0.4
+              maximum: 2.0
+              step: 0.05
+              value: root.brightness
+              onMoved: function(v) {
+                root.brightness = v
+                root.scheduleRender()
+              }
+            }
+            Text {
+              textFormat: Text.PlainText
+              text: Commons.I18n.formatNumber(root.brightness, 2)
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              anchors.verticalCenter: parent.verticalCenter
+            }
           }
 
+          Row {
+            width: parent.width
+            spacing: Style.space(8)
+            Text {
+              textFormat: Text.PlainText
+              text: strings.t("panel.adjust.contrast")
+              color: root.dimText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              width: Style.space(72)
+              anchors.verticalCenter: parent.verticalCenter
+            }
+            PanelSlider {
+              bar: root.bar
+              width: parent.width - Style.space(120)
+              minimum: 0.4
+              maximum: 2.0
+              step: 0.05
+              value: root.contrast
+              onMoved: function(v) {
+                root.contrast = v
+                root.scheduleRender()
+              }
+            }
+            Text {
+              textFormat: Text.PlainText
+              text: Commons.I18n.formatNumber(root.contrast, 2)
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              anchors.verticalCenter: parent.verticalCenter
+            }
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(8)
+            Text {
+              textFormat: Text.PlainText
+              text: strings.t("panel.adjust.gamma")
+              color: root.dimText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              width: Style.space(72)
+              anchors.verticalCenter: parent.verticalCenter
+            }
+            PanelSlider {
+              bar: root.bar
+              width: parent.width - Style.space(120)
+              minimum: 0.4
+              maximum: 2.0
+              step: 0.05
+              value: root.gammaVal
+              onMoved: function(v) {
+                root.gammaVal = v
+                root.scheduleRender()
+              }
+            }
+            Text {
+              textFormat: Text.PlainText
+              text: Commons.I18n.formatNumber(root.gammaVal, 2)
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              anchors.verticalCenter: parent.verticalCenter
+            }
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(8)
+            ButtonGroup {
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              value: String(root.rotateDeg)
+              options: [
+                { value: "0", label: "0°" },
+                { value: "90", label: "90°" },
+                { value: "180", label: "180°" },
+                { value: "270", label: "270°" }
+              ]
+              onChanged: function(v) {
+                root.rotateDeg = Number(v)
+                root.scheduleRender()
+              }
+            }
+            Button {
+              text: strings.t("panel.adjust.flipX")
+              selected: root.flipX
+              bordered: true
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              onClicked: {
+                root.flipX = !root.flipX
+                root.scheduleRender()
+              }
+            }
+            Button {
+              text: strings.t("panel.adjust.flipY")
+              selected: root.flipY
+              bordered: true
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              onClicked: {
+                root.flipY = !root.flipY
+                root.scheduleRender()
+              }
+            }
+            Button {
+              text: strings.t("panel.adjust.reset")
+              foreground: root.dimText
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              onClicked: root.resetAdjustments()
+            }
+          }
+        }
+
+        // Footer actions
+        Row {
+          width: parent.width
+          spacing: Style.space(8)
+
           Button {
-            text: root.hudVisible ? strings.t("panel.canvas.hideHud") : strings.t("panel.canvas.showHud")
+            text: strings.t("panel.action.preview")
             bordered: true
+            enabled: root.imagePath !== "" && !root.busyAction
             foreground: Commons.Color.popups.text
             accent: Commons.Color.accent
-            fontSize: Style.font.caption
-            onClicked: root.hudVisible = !root.hudVisible
+            fontSize: Style.font.body
+            onClicked: root.runPreview()
           }
 
           Button {
-            text: strings.t("panel.canvas.close")
+            text: strings.t("panel.action.apply")
             bordered: true
+            selected: true
+            enabled: root.imagePath !== "" && !root.busyAction
             foreground: Commons.Color.popups.text
-            accent: Commons.Color.urgent
-            fontSize: Style.font.caption
-            onClicked: root.close()
+            accent: Commons.Color.accent
+            fontSize: Style.font.body
+            onClicked: root.runApply()
           }
         }
       }
 
-      // Floating Control Dock (bottom center)
-      Rectangle {
-        id: dock
-        visible: root.hudVisible
-        anchors.bottom: parent.bottom
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottomMargin: Style.space(20)
-        width: Math.min(parent.width - Style.space(40), Style.space(760))
-        height: dockColumn.implicitHeight + Style.space(24)
-        radius: Style.cornerRadius
-        color: root.dockBg
-        border.width: 1
-        border.color: root.surfaceBorder
+      // ---- GALLERY TAB ---------------------------------------------------
+      Column {
+        visible: root.activeTab === "gallery"
+        width: parent.width
+        spacing: Style.space(8)
 
-        // Prevent clicks on the dock from dragging the canvas underneath.
-        MouseArea { anchors.fill: parent }
+        Row {
+          width: parent.width
+          spacing: Style.space(6)
 
-        Column {
-          id: dockColumn
-          anchors.fill: parent
-          anchors.margins: Style.space(12)
-          spacing: Style.space(10)
-
-          // Dock header: Tabs + Choose Image + Label + Preview + Apply
-          Row {
-            width: parent.width
-            spacing: Style.space(8)
-
-            ButtonGroup {
-              id: tabGroup
-              foreground: Commons.Color.popups.text
-              accent: Commons.Color.accent
-              fontSize: Style.font.bodySmall
-              value: root.activeTab
-              options: [
-                { value: "create", label: strings.t("panel.tab.create") },
-                { value: "gallery", label: strings.t("panel.tab.gallery") },
-                { value: "history", label: strings.t("panel.tab.history") }
-              ]
-              onChanged: function(v) {
-                root.activeTab = v
-                if (v === "history") root.refreshHistory()
-              }
-            }
-
-            Button {
-              id: chooseBtn
-              text: strings.t("panel.source.choose")
-              bordered: true
-              foreground: Commons.Color.popups.text
-              accent: Commons.Color.accent
-              fontSize: Style.font.bodySmall
-              onClicked: root.openFilePicker()
-            }
-
-            Text {
-              textFormat: Text.PlainText
-              text: root.imageLabel !== "" ? root.imageLabel : strings.t("panel.source.none")
-              color: root.imageLabel !== "" ? Commons.Color.popups.text : root.dimText
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              elide: Text.ElideMiddle
-              width: Math.max(40, parent.width - tabGroup.implicitWidth - chooseBtn.implicitWidth - rightActions.implicitWidth - Style.space(24))
-              anchors.verticalCenter: parent.verticalCenter
-            }
-
-            Row {
-              id: rightActions
-              spacing: Style.space(6)
-              anchors.verticalCenter: parent.verticalCenter
-
-              Button {
-                text: strings.t("panel.action.preview")
-                bordered: true
-                enabled: root.imagePath !== "" && !root.busyAction
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                fontSize: Style.font.bodySmall
-                onClicked: root.runPreview()
-              }
-
-              Button {
-                text: strings.t("panel.action.apply")
-                bordered: true
-                selected: true
-                enabled: root.imagePath !== "" && !root.busyAction
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                fontSize: Style.font.bodySmall
-                onClicked: root.runApply()
-              }
-            }
+          TextField {
+            id: searchField
+            width: parent.width - searchBtn.implicitWidth - Style.space(6)
+            text: root.searchQuery
+            placeholderText: strings.t("panel.gallery.searchPlaceholder")
+            foreground: Commons.Color.popups.text
+            accent: Commons.Color.accent
+            font.pixelSize: Style.font.bodySmall
+            onTextEdited: root.searchQuery = text
+            Keys.onReturnPressed: root.runSearch()
+            Keys.onEnterPressed: root.runSearch()
           }
 
-          // ---- EDIT TAB --------------------------------------------------
-          Column {
-            visible: root.activeTab === "create"
-            width: parent.width
-            spacing: Style.space(8)
-
-            // Controls row: Mode, Dither, Crop, Invert, Tone toggle
-            Flow {
-              width: parent.width
-              spacing: Style.space(12)
-
-              Row {
-                spacing: Style.space(6)
-                Text {
-                  textFormat: Text.PlainText
-                  text: strings.t("panel.mode.label")
-                  color: root.dimText
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-                ButtonGroup {
-                  foreground: Commons.Color.popups.text
-                  accent: Commons.Color.accent
-                  fontSize: Style.font.caption
-                  value: root.renderMode
-                  options: [
-                    { value: "braille", label: strings.t("panel.mode.braille") },
-                    { value: "block", label: strings.t("panel.mode.block") },
-                    { value: "ramp", label: strings.t("panel.mode.ramp") },
-                    { value: "edges", label: strings.t("panel.mode.edges") }
-                  ]
-                  onChanged: function(v) {
-                    root.renderMode = v
-                    root.scheduleRender()
-                  }
-                }
-              }
-
-              Row {
-                visible: root.renderMode !== "edges"
-                spacing: Style.space(6)
-                Text {
-                  textFormat: Text.PlainText
-                  text: strings.t("panel.dither.label")
-                  color: root.dimText
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-                ButtonGroup {
-                  foreground: Commons.Color.popups.text
-                  accent: Commons.Color.accent
-                  fontSize: Style.font.caption
-                  value: root.ditherMode
-                  options: [
-                    { value: "diffusion", label: strings.t("panel.dither.diffusion") },
-                    { value: "ordered", label: strings.t("panel.dither.ordered") },
-                    { value: "none", label: strings.t("panel.dither.none") }
-                  ]
-                  onChanged: function(v) {
-                    root.ditherMode = v
-                    root.scheduleRender()
-                  }
-                }
-              }
-
-              Row {
-                spacing: Style.space(6)
-                ToggleSwitch {
-                  checked: root.autoCrop
-                  trackHeight: 16
-                  foreground: Commons.Color.popups.text
-                  accent: Commons.Color.accent
-                  onToggled: {
-                    root.autoCrop = !root.autoCrop
-                    root.scheduleRender()
-                  }
-                }
-                Text {
-                  textFormat: Text.PlainText
-                  text: strings.t("panel.crop.label")
-                  color: Commons.Color.popups.text
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-              }
-
-              Row {
-                spacing: Style.space(6)
-                ToggleSwitch {
-                  checked: root.invertTone
-                  trackHeight: 16
-                  foreground: Commons.Color.popups.text
-                  accent: Commons.Color.accent
-                  onToggled: {
-                    root.invertTone = !root.invertTone
-                    root.scheduleRender()
-                  }
-                }
-                Text {
-                  textFormat: Text.PlainText
-                  text: strings.t("panel.invert.label")
-                  color: Commons.Color.popups.text
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-              }
-
-              Button {
-                text: (root.showAdjust ? "▾ " : "▸ ") + strings.t("panel.adjust.toggle")
-                foreground: root.dimText
-                accent: Commons.Color.accent
-                fontSize: Style.font.caption
-                onClicked: root.showAdjust = !root.showAdjust
-              }
-            }
-
-            // Collapsible Tone & Transform drawer
-            Column {
-              visible: root.showAdjust
-              width: parent.width
-              spacing: Style.space(6)
-
-              Row {
-                width: parent.width
-                spacing: Style.space(12)
-
-                // Brightness
-                Row {
-                  width: (parent.width - Style.space(24)) / 3
-                  spacing: Style.space(6)
-                  Text {
-                    textFormat: Text.PlainText
-                    text: strings.t("panel.adjust.brightness")
-                    color: root.dimText
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
-                    anchors.verticalCenter: parent.verticalCenter
-                  }
-                  PanelSlider {
-                    bar: root.bar
-                    width: Math.max(60, parent.width - Style.space(100))
-                    minimum: 0.4
-                    maximum: 2.0
-                    step: 0.05
-                    value: root.brightness
-                    onMoved: function(v) {
-                      root.brightness = v
-                      root.scheduleRender()
-                    }
-                  }
-                }
-
-                // Contrast
-                Row {
-                  width: (parent.width - Style.space(24)) / 3
-                  spacing: Style.space(6)
-                  Text {
-                    textFormat: Text.PlainText
-                    text: strings.t("panel.adjust.contrast")
-                    color: root.dimText
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
-                    anchors.verticalCenter: parent.verticalCenter
-                  }
-                  PanelSlider {
-                    bar: root.bar
-                    width: Math.max(60, parent.width - Style.space(90))
-                    minimum: 0.4
-                    maximum: 2.0
-                    step: 0.05
-                    value: root.contrast
-                    onMoved: function(v) {
-                      root.contrast = v
-                      root.scheduleRender()
-                    }
-                  }
-                }
-
-                // Gamma
-                Row {
-                  width: (parent.width - Style.space(24)) / 3
-                  spacing: Style.space(6)
-                  Text {
-                    textFormat: Text.PlainText
-                    text: strings.t("panel.adjust.gamma")
-                    color: root.dimText
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
-                    anchors.verticalCenter: parent.verticalCenter
-                  }
-                  PanelSlider {
-                    bar: root.bar
-                    width: Math.max(60, parent.width - Style.space(82))
-                    minimum: 0.4
-                    maximum: 2.0
-                    step: 0.05
-                    value: root.gammaVal
-                    onMoved: function(v) {
-                      root.gammaVal = v
-                      root.scheduleRender()
-                    }
-                  }
-                }
-              }
-
-              Row {
-                spacing: Style.space(8)
-                ButtonGroup {
-                  foreground: Commons.Color.popups.text
-                  accent: Commons.Color.accent
-                  fontSize: Style.font.caption
-                  value: String(root.rotateDeg)
-                  options: [
-                    { value: "0", label: "0°" },
-                    { value: "90", label: "90°" },
-                    { value: "180", label: "180°" },
-                    { value: "270", label: "270°" }
-                  ]
-                  onChanged: function(v) {
-                    root.rotateDeg = Number(v)
-                    root.scheduleRender()
-                  }
-                }
-                Button {
-                  text: strings.t("panel.adjust.flipX")
-                  selected: root.flipX
-                  bordered: true
-                  foreground: Commons.Color.popups.text
-                  accent: Commons.Color.accent
-                  fontSize: Style.font.caption
-                  onClicked: {
-                    root.flipX = !root.flipX
-                    root.scheduleRender()
-                  }
-                }
-                Button {
-                  text: strings.t("panel.adjust.flipY")
-                  selected: root.flipY
-                  bordered: true
-                  foreground: Commons.Color.popups.text
-                  accent: Commons.Color.accent
-                  fontSize: Style.font.caption
-                  onClicked: {
-                    root.flipY = !root.flipY
-                    root.scheduleRender()
-                  }
-                }
-                Button {
-                  text: strings.t("panel.adjust.reset")
-                  foreground: root.dimText
-                  accent: Commons.Color.accent
-                  fontSize: Style.font.caption
-                  onClicked: root.resetAdjustments()
-                }
-              }
-            }
-
-            Text {
-              visible: root.artWarnings.length > 0
-              width: parent.width
-              wrapMode: Text.WordWrap
-              textFormat: Text.PlainText
-              text: root.artWarnings.join(" • ")
-              color: root.dimText
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-            }
-          }
-
-          // ---- GALLERY TAB -----------------------------------------------
-          Column {
-            visible: root.activeTab === "gallery"
-            width: parent.width
-            spacing: Style.space(8)
-
-            Row {
-              width: parent.width
-              spacing: Style.space(6)
-
-              TextField {
-                id: searchField
-                width: parent.width - searchBtn.implicitWidth - Style.space(6)
-                text: root.searchQuery
-                placeholderText: strings.t("panel.gallery.searchPlaceholder")
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                font.pixelSize: Style.font.bodySmall
-                onTextEdited: root.searchQuery = text
-                Keys.onReturnPressed: root.runSearch()
-                Keys.onEnterPressed: root.runSearch()
-                Keys.onEscapePressed: stage.forceActiveFocus()
-              }
-
-              Button {
-                id: searchBtn
-                text: strings.t("panel.gallery.search")
-                bordered: true
-                enabled: !root.searching && !root.fetching
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                fontSize: Style.font.bodySmall
-                onClicked: root.runSearch()
-              }
-            }
-
-            Text {
-              textFormat: Text.PlainText
-              text: root.fetching
-                ? strings.t("panel.gallery.fetching")
-                : (root.searching
-                  ? strings.t("panel.gallery.loading")
-                  : (root.searchItems.length > 0 ? strings.t("panel.gallery.results") : strings.t("panel.gallery.presets")))
-              color: root.dimText
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-            }
-
-            Flickable {
-              width: parent.width
-              height: Style.space(180)
-              contentWidth: width
-              contentHeight: galleryGrid.implicitHeight
-              clip: true
-
-              Grid {
-                id: galleryGrid
-                width: parent.width
-                columns: 3
-                columnSpacing: Style.space(6)
-                rowSpacing: Style.space(6)
-
-                Repeater {
-                  model: root.searchItems.length > 0 ? root.searchItems : root.presetItems
-                  delegate: Rectangle {
-                    required property var modelData
-                    width: (galleryGrid.width - Style.space(12)) / 3
-                    height: Style.space(34)
-                    radius: Style.cornerRadius
-                    color: itemMouse.containsMouse ? root.surfaceBorder : root.surfaceBg
-
-                    Row {
-                      anchors.fill: parent
-                      anchors.leftMargin: Style.space(8)
-                      anchors.rightMargin: Style.space(8)
-                      spacing: Style.space(6)
-
-                      Text {
-                        textFormat: Text.PlainText
-                        text: String(modelData.title || "")
-                        color: Commons.Color.popups.text
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        elide: Text.ElideRight
-                        width: parent.width - catTag.implicitWidth - Style.space(6)
-                        anchors.verticalCenter: parent.verticalCenter
-                      }
-
-                      Text {
-                        id: catTag
-                        textFormat: Text.PlainText
-                        text: String(modelData.category || "")
-                        color: root.dimText
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        anchors.verticalCenter: parent.verticalCenter
-                      }
-                    }
-
-                    MouseArea {
-                      id: itemMouse
-                      anchors.fill: parent
-                      hoverEnabled: true
-                      cursorShape: Qt.PointingHandCursor
-                      onClicked: root.pickGalleryItem(modelData)
-                    }
-                  }
-                }
-              }
-            }
-          }
-
-          // ---- HISTORY TAB -----------------------------------------------
-          Column {
-            visible: root.activeTab === "history"
-            width: parent.width
-            spacing: Style.space(8)
-
-            Text {
-              visible: root.backupItems.length === 0
-              width: parent.width
-              wrapMode: Text.WordWrap
-              textFormat: Text.PlainText
-              text: strings.t("panel.history.empty")
-              color: root.dimText
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            Flickable {
-              visible: root.backupItems.length > 0
-              width: parent.width
-              height: Style.space(170)
-              contentWidth: width
-              contentHeight: historyCol.implicitHeight
-              clip: true
-
-              Column {
-                id: historyCol
-                width: parent.width
-                spacing: Style.space(6)
-
-                Repeater {
-                  model: root.backupItems
-                  delegate: Rectangle {
-                    required property var modelData
-                    width: historyCol.width
-                    height: Style.space(44)
-                    radius: Style.cornerRadius
-                    color: root.surfaceBg
-                    border.width: 1
-                    border.color: root.surfaceBorder
-
-                    Row {
-                      anchors.fill: parent
-                      anchors.margins: Style.space(8)
-                      spacing: Style.space(6)
-
-                      Column {
-                        width: parent.width - histBtns.implicitWidth - Style.space(6)
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Style.space(2)
-
-                        Text {
-                          textFormat: Text.PlainText
-                          width: parent.width
-                          elide: Text.ElideRight
-                          text: String(modelData.label || "") + (modelData.is_original ? " (" + strings.t("panel.history.original") + ")" : "")
-                          color: Commons.Color.popups.text
-                          font.family: Style.font.family
-                          font.pixelSize: Style.font.bodySmall
-                          font.bold: !!modelData.is_original
-                        }
-
-                        Text {
-                          textFormat: Text.PlainText
-                          width: parent.width
-                          elide: Text.ElideRight
-                          text: String(modelData.created_at || "") + " • " + Commons.I18n.formatNumber(modelData.cols || 0) + "×" + Commons.I18n.formatNumber(modelData.rows || 0)
-                          color: root.dimText
-                          font.family: Style.font.family
-                          font.pixelSize: Style.font.caption
-                        }
-                      }
-
-                      Row {
-                        id: histBtns
-                        spacing: Style.space(4)
-                        anchors.verticalCenter: parent.verticalCenter
-
-                        Button {
-                          text: strings.t("panel.history.preview")
-                          bordered: true
-                          enabled: !root.busyAction
-                          foreground: Commons.Color.popups.text
-                          accent: Commons.Color.accent
-                          fontSize: Style.font.caption
-                          onClicked: root.runBackupAction("stage", String(modelData.id), String(modelData.label))
-                        }
-
-                        Button {
-                          text: strings.t("panel.history.restore")
-                          bordered: true
-                          selected: true
-                          enabled: !root.busyAction
-                          foreground: Commons.Color.popups.text
-                          accent: Commons.Color.accent
-                          fontSize: Style.font.caption
-                          onClicked: root.runBackupAction("restore", String(modelData.id), String(modelData.label))
-                        }
-
-                        Button {
-                          visible: !modelData.is_original
-                          text: "×"
-                          tooltipText: strings.t("panel.history.delete")
-                          enabled: !root.busyAction
-                          foreground: root.dimText
-                          accent: Commons.Color.urgent
-                          fontSize: Style.font.caption
-                          onClicked: root.runBackupAction("delete", String(modelData.id), String(modelData.label))
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-
-            Button {
-              text: strings.t("panel.action.resetStock")
-              bordered: true
-              enabled: !root.busyAction
-              foreground: Commons.Color.popups.text
-              accent: Commons.Color.urgent
-              fontSize: Style.font.caption
-              onClicked: root.runResetStock()
-            }
-          }
-
-          // Status line
-          Text {
-            visible: root.statusMessage !== ""
-            width: parent.width
-            wrapMode: Text.WordWrap
-            textFormat: Text.PlainText
-            text: root.statusMessage
-            color: root.statusIsError ? Commons.Color.urgent : Commons.Color.accent
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
+          Button {
+            id: searchBtn
+            text: strings.t("panel.gallery.search")
+            bordered: true
+            enabled: !root.searching && !root.fetching
+            foreground: Commons.Color.popups.text
+            accent: Commons.Color.accent
+            fontSize: Style.font.bodySmall
+            onClicked: root.runSearch()
           }
         }
+
+        Text {
+          textFormat: Text.PlainText
+          text: root.fetching
+            ? strings.t("panel.gallery.fetching")
+            : (root.searching
+              ? strings.t("panel.gallery.loading")
+              : (root.searchItems.length > 0 ? strings.t("panel.gallery.results") : strings.t("panel.gallery.presets")))
+          color: root.dimText
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+        }
+
+        Flickable {
+          width: parent.width
+          height: Style.space(280)
+          contentWidth: width
+          contentHeight: galleryCol.implicitHeight
+          clip: true
+
+          Column {
+            id: galleryCol
+            width: parent.width
+            spacing: Style.space(4)
+
+            Repeater {
+              model: root.searchItems.length > 0 ? root.searchItems : root.presetItems
+              delegate: Rectangle {
+                required property var modelData
+                width: galleryCol.width
+                height: Style.space(34)
+                radius: Style.cornerRadius
+                color: itemMouse.containsMouse ? root.surfaceBorder : root.surfaceBg
+
+                Row {
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.space(10)
+                  anchors.rightMargin: Style.space(10)
+                  spacing: Style.space(8)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: String(modelData.title || "")
+                    color: Commons.Color.popups.text
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    elide: Text.ElideRight
+                    width: parent.width - catTag.implicitWidth - Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+
+                  Text {
+                    id: catTag
+                    textFormat: Text.PlainText
+                    text: String(modelData.category || "")
+                    color: root.dimText
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+                }
+
+                MouseArea {
+                  id: itemMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.pickGalleryItem(modelData)
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // ---- HISTORY TAB ---------------------------------------------------
+      Column {
+        visible: root.activeTab === "history"
+        width: parent.width
+        spacing: Style.space(8)
+
+        Text {
+          visible: root.backupItems.length === 0
+          width: parent.width
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+          text: strings.t("panel.history.empty")
+          color: root.dimText
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Flickable {
+          visible: root.backupItems.length > 0
+          width: parent.width
+          height: Style.space(260)
+          contentWidth: width
+          contentHeight: historyCol.implicitHeight
+          clip: true
+
+          Column {
+            id: historyCol
+            width: parent.width
+            spacing: Style.space(6)
+
+            Repeater {
+              model: root.backupItems
+              delegate: Rectangle {
+                required property var modelData
+                width: historyCol.width
+                height: Style.space(48)
+                radius: Style.cornerRadius
+                color: root.surfaceBg
+                border.width: 1
+                border.color: root.surfaceBorder
+
+                Row {
+                  anchors.fill: parent
+                  anchors.margins: Style.space(8)
+                  spacing: Style.space(6)
+
+                  Column {
+                    width: parent.width - histBtns.implicitWidth - Style.space(6)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(2)
+
+                    Text {
+                      textFormat: Text.PlainText
+                      width: parent.width
+                      elide: Text.ElideRight
+                      text: String(modelData.label || "") + (modelData.is_original ? " (" + strings.t("panel.history.original") + ")" : "")
+                      color: Commons.Color.popups.text
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      font.bold: !!modelData.is_original
+                    }
+
+                    Text {
+                      textFormat: Text.PlainText
+                      width: parent.width
+                      elide: Text.ElideRight
+                      text: String(modelData.created_at || "") + " • " + Commons.I18n.formatNumber(modelData.cols || 0) + "×" + Commons.I18n.formatNumber(modelData.rows || 0)
+                      color: root.dimText
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
+
+                  Row {
+                    id: histBtns
+                    spacing: Style.space(4)
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    Button {
+                      text: strings.t("panel.history.preview")
+                      bordered: true
+                      enabled: !root.busyAction
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.caption
+                      onClicked: root.runBackupAction("stage", String(modelData.id), String(modelData.label))
+                    }
+
+                    Button {
+                      text: strings.t("panel.history.restore")
+                      bordered: true
+                      selected: true
+                      enabled: !root.busyAction
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.caption
+                      onClicked: root.runBackupAction("restore", String(modelData.id), String(modelData.label))
+                    }
+
+                    Button {
+                      visible: !modelData.is_original
+                      text: "×"
+                      tooltipText: strings.t("panel.history.delete")
+                      enabled: !root.busyAction
+                      foreground: root.dimText
+                      accent: Commons.Color.urgent
+                      fontSize: Style.font.caption
+                      onClicked: root.runBackupAction("delete", String(modelData.id), String(modelData.label))
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        Button {
+          text: strings.t("panel.action.resetStock")
+          bordered: true
+          enabled: !root.busyAction
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.urgent
+          fontSize: Style.font.bodySmall
+          onClicked: root.runResetStock()
+        }
+      }
+
+      // Status line
+      Text {
+        visible: root.statusMessage !== ""
+        width: parent.width
+        wrapMode: Text.WordWrap
+        textFormat: Text.PlainText
+        text: root.statusMessage
+        color: root.statusIsError ? Commons.Color.urgent : Commons.Color.accent
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
       }
     }
   }
