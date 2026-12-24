@@ -30,26 +30,45 @@ BarWidget {
   property string imagePath: ""
   property string imageLabel: ""
 
-  // Monitor-proportioned screensaver canvas geometry.
+  // Measure the actual JetBrainsMono cell aspect ratio at omarchy-screensaver's
+  // ~24px display size so circles/logos keep true proportions and Fit never
+  // overflows the real screensaver canvas.
+  FontMetrics {
+    id: cellMetrics
+    font.family: Style.font.family
+    font.pixelSize: 24
+  }
+
+  readonly property real cellW: Math.max(8, cellMetrics.advanceWidth("M"))
+  readonly property real cellH: Math.max(14, cellMetrics.height)
+  readonly property real measuredFontRatio: Math.max(0.3, Math.min(0.8, cellW / cellH))
+
+  // Logical monitor dimensions (accounting for HiDPI / fractional scale).
+  readonly property real monitorScale: {
+    var m = Hyprland.focusedMonitor
+    if (m && m.scale > 0) return m.scale
+    return 1.0
+  }
   readonly property real monitorWidth: {
     var m = Hyprland.focusedMonitor
-    if (m && m.width > 0) return m.width
+    if (m && m.width > 0) return m.width / monitorScale
     if (Quickshell.screens.length > 0 && Quickshell.screens[0].width > 0)
       return Quickshell.screens[0].width
     return 1920
   }
   readonly property real monitorHeight: {
     var m = Hyprland.focusedMonitor
-    if (m && m.height > 0) return m.height
+    if (m && m.height > 0) return m.height / monitorScale
     if (Quickshell.screens.length > 0 && Quickshell.screens[0].height > 0)
       return Quickshell.screens[0].height
     return 1080
   }
   readonly property real monitorAspect: Math.max(0.5, Math.min(3.0, monitorWidth / Math.max(1, monitorHeight)))
 
-  // Fixed screensaver grid matching the monitor's proportions (no width slider needed).
-  readonly property int targetCols: 120
-  readonly property int targetRows: Math.max(12, Math.min(80, Math.round(targetCols / monitorAspect * 0.5)))
+  // Fixed screensaver grid sized to fit comfortably inside omarchy-screensaver
+  // on this monitor (90% of logical screen divided by measured cell size).
+  readonly property int targetCols: Math.max(40, Math.min(180, Math.floor((monitorWidth * 0.90) / cellW)))
+  readonly property int targetRows: Math.max(12, Math.min(80, Math.floor((monitorHeight * 0.90) / cellH)))
 
   // Viewport framing: zoom expands across the whole screensaver canvas.
   property real zoom: 1.0
@@ -146,7 +165,7 @@ BarWidget {
     args.push("--dither", root.ditherMode)
     args.push("--width", String(root.targetCols))
     args.push("--height", String(root.targetRows))
-    args.push("--font-ratio", "0.5")
+    args.push("--font-ratio", Number(root.measuredFontRatio).toFixed(4))
     args.push("--zoom", Number(root.zoom).toFixed(3))
     args.push("--pan-x", Number(root.panX).toFixed(4))
     args.push("--pan-y", Number(root.panY).toFixed(4))
