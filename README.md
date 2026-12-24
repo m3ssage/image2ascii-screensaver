@@ -2,7 +2,7 @@
 
 A self-contained Omarchy shell plugin powered by a single Rust binary. Pick a local image, a bundled preset, a curated icon, search Iconify or Wikimedia Commons, or open an existing `.txt` screensaver—tweak renderer, dithering, pan and zoom live, preview fullscreen with `omarchy-launch-screensaver`, and apply atomically to `~/.config/omarchy/branding/screensaver.txt` while automatically backing up older screensavers.
 
-![Image2ASCII Screensaver Studio](screenshot.png)
+![Image2ASCII Screensaver Studio](preview.png)
 
 ## One-Command Install
 
@@ -26,6 +26,26 @@ omarchy plugin add https://github.com/m3ssage/image2ascii-screensaver --enable
   - **Preview** stages art in `$XDG_RUNTIME_DIR` and launches `omarchy-launch-screensaver force --input <file>` without touching `screensaver.txt`.
   - **Apply** snapshots your existing `screensaver.txt` into `~/.local/state/m3ssage.image2ascii-screensaver/backups/` (deduplicated by SHA-256, preserving your original) and replaces `screensaver.txt` atomically.
   - **History** tab lets you preview, restore, or delete older screensavers, or reset to Omarchy's stock wordmark.
+
+## Usage
+
+1. Click the image icon on the right side of the Omarchy bar to open **Screensaver Studio**.
+2. Pick a local image or `.txt` screensaver via **Open File…** / drag-and-drop, click **Current** to load your active `screensaver.txt`, or switch to **Gallery** to choose a built-in preset, curated icon, Iconify SVG, or Wikimedia Commons image.
+3. Drag inside the preview box to pan, scroll (or use `−` / `+`) to zoom across the full screensaver frame, and tweak **Mode**, **Dither**, **Auto-crop**, **Invert**, or **Tone & Transform**.
+4. Click **Preview Screensaver** to test it fullscreen with `omarchy-launch-screensaver` without modifying `screensaver.txt`, or **Apply** to save it (your previous screensaver is automatically backed up in **History**).
+
+## Dependencies
+
+- **From `release` branch (default)**: none—ships a self-contained stripped `linux-x86_64` Rust binary (`bin/image2ascii-screensaver`) and uses Omarchy's built-in `omarchy-launch-screensaver`.
+- **Building from source (`main` branch)**: Rust (`cargo` / `rustc` stable).
+
+## Removal
+
+```bash
+omarchy plugin remove m3ssage.image2ascii-screensaver
+```
+
+Removing the plugin leaves your current `~/.config/omarchy/branding/screensaver.txt` and backup history (`~/.local/state/m3ssage.image2ascii-screensaver/`) untouched. To restore Omarchy's stock wordmark, click **Reset to Stock** in the **History** tab before removing, or run `omarchy branding screensaver reset`.
 
 ## Building Locally
 
