@@ -595,7 +595,7 @@ BarWidget {
     anchorItem: root
     bar: root.bar
     owner: root
-    open: root.popupOpen
+    open: root.popupOpen && !root.pickingFile
     focusTarget: root.activeTab === "gallery" ? searchField : mainColumn
     contentWidth: popup.fittedContentWidth(Style.space(560))
     contentHeight: popup.fittedContentHeight(mainColumn.implicitHeight)
