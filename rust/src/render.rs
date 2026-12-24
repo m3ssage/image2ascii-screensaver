@@ -146,7 +146,7 @@ pub fn render_text_file(path: &Path, opts: &RenderOptions) -> Result<RenderOutpu
     let uses_braille = clean
         .chars()
         .any(|c| ('\u{2800}'..='\u{28FF}').contains(&c));
-    let fill = if uses_braille { '\u{2800}' } else { ' ' };
+    let fill = if uses_braille { '\u{2800}' } else { '\u{00A0}' };
 
     let mut grid = vec![vec![fill; target_cols]; target_rows];
     let x0 = ((target_cols as f64 - src_cols as f64) * 0.5
@@ -432,9 +432,30 @@ pub fn render_image(img: &RgbaImage, opts: &RenderOptions) -> RenderOutput {
             opts,
             viewport_mode,
         ),
-        RenderMode::Block => render_block(&desired, &valid, cols as usize, rows as usize, opts),
-        RenderMode::Ramp => render_ramp(&desired, &valid, cols as usize, rows as usize, opts),
-        RenderMode::Edges => render_edges(&lum, &valid, cols as usize, rows as usize, opts),
+        RenderMode::Block => render_block(
+            &desired,
+            &valid,
+            cols as usize,
+            rows as usize,
+            opts,
+            viewport_mode,
+        ),
+        RenderMode::Ramp => render_ramp(
+            &desired,
+            &valid,
+            cols as usize,
+            rows as usize,
+            opts,
+            viewport_mode,
+        ),
+        RenderMode::Edges => render_edges(
+            &lum,
+            &valid,
+            cols as usize,
+            rows as usize,
+            opts,
+            viewport_mode,
+        ),
     };
 
     RenderOutput {
@@ -452,6 +473,7 @@ fn render_ramp(
     cols: usize,
     rows: usize,
     opts: &RenderOptions,
+    keep_full_frame: bool,
 ) -> Vec<String> {
     let ramp = build_ramp(opts.chars.as_deref(), opts.measured_ramp);
     let indices = quantize(
@@ -464,12 +486,14 @@ fn render_ramp(
         opts.seed,
     );
 
+    let blank = if keep_full_frame { '\u{00A0}' } else { ' ' };
     let mut lines = Vec::with_capacity(rows);
     for y in 0..rows {
-        let mut line = String::with_capacity(cols);
+        let mut line = String::with_capacity(cols * 2);
         for x in 0..cols {
             let i = y * cols + x;
-            line.push(if valid[i] { ramp.glyphs[indices[i]] } else { ' ' });
+            let ch = if valid[i] { ramp.glyphs[indices[i]] } else { blank };
+            line.push(if keep_full_frame && ch == ' ' { '\u{00A0}' } else { ch });
         }
         lines.push(line);
     }
@@ -526,6 +550,7 @@ fn render_block(
     cols: usize,
     rows: usize,
     opts: &RenderOptions,
+    keep_full_frame: bool,
 ) -> Vec<String> {
     let gw = cols * 2;
     let mut means = vec![0.0; cols * rows];
@@ -565,13 +590,14 @@ fn render_block(
         opts.seed,
     );
 
+    let blank = if keep_full_frame { '\u{00A0}' } else { ' ' };
     let mut lines = Vec::with_capacity(rows);
     for y in 0..rows {
         let mut line = String::with_capacity(cols * 3);
         for x in 0..cols {
             let ci = y * cols + x;
             if !cell_valid[ci] {
-                line.push(' ');
+                line.push(blank);
                 continue;
             }
             let n_on = levels[ci];
@@ -585,7 +611,8 @@ fn render_block(
             for &idx in order.iter().take(n_on) {
                 bits |= 1 << (3 - idx);
             }
-            line.push(QUADRANT_GLYPHS[bits]);
+            let ch = QUADRANT_GLYPHS[bits];
+            line.push(if keep_full_frame && ch == ' ' { '\u{00A0}' } else { ch });
         }
         lines.push(line);
     }
@@ -598,6 +625,7 @@ fn render_edges(
     cols: usize,
     rows: usize,
     opts: &RenderOptions,
+    keep_full_frame: bool,
 ) -> Vec<String> {
     let at = |x: isize, y: isize| -> f64 {
         if x < 0 || y < 0 || x >= cols as isize || y >= rows as isize {
@@ -644,7 +672,8 @@ fn render_edges(
         }
     }
 
-    let mut grid = vec![' '; cols * rows];
+    let blank = if keep_full_frame { '\u{00A0}' } else { ' ' };
+    let mut grid = vec![blank; cols * rows];
     if peak > 0.0 {
         let mut cutoff = opts.edge_threshold * peak;
         let mut drawn = 0usize;
