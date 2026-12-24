@@ -124,9 +124,14 @@ BarWidget {
   property string actionStderr: ""
   property string pendingActionKind: ""
   property string pendingRestoreLabel: ""
-  property string galleryStdout: ""
-  property string galleryStderr: ""
-  property string pendingGalleryKind: ""
+  property string presetsStdout: ""
+  property string presetsStderr: ""
+  property string searchStdout: ""
+  property string searchStderr: ""
+  property int searchSeq: 0
+  property int activeSearchSeq: 0
+  property string fetchStdout: ""
+  property string fetchStderr: ""
   property string pendingFetchLabel: ""
   property string historyStdout: ""
   property string historyStderr: ""
@@ -284,12 +289,11 @@ BarWidget {
   }
 
   function loadPresets() {
-    if (galleryProc.running) return
-    root.pendingGalleryKind = "presets"
-    root.galleryStdout = ""
-    root.galleryStderr = ""
-    galleryProc.command = [root.binPath, "presets", "--dir", root.presetsDir]
-    galleryProc.running = true
+    if (presetsProc.running) return
+    root.presetsStdout = ""
+    root.presetsStderr = ""
+    presetsProc.command = [root.binPath, "presets", "--dir", root.presetsDir]
+    presetsProc.running = true
   }
 
   function runSearch() {
@@ -298,30 +302,30 @@ BarWidget {
       root.searchItems = []
       return
     }
-    if (galleryProc.running) galleryProc.running = false
+    root.searchSeq += 1
+    var seq = root.searchSeq
+    root.activeSearchSeq = seq
+    if (searchProc.running) searchProc.running = false
     root.searching = true
-    root.pendingGalleryKind = "search"
-    root.galleryStdout = ""
-    root.galleryStderr = ""
-    galleryProc.command = [root.binPath, "search", q, "--limit", "12"]
-    galleryProc.running = true
+    root.searchStdout = ""
+    root.searchStderr = ""
+    searchProc.command = [root.binPath, "search", q, "--limit", "12"]
+    searchProc.running = true
   }
 
   function pickGalleryItem(item) {
-    if (!item) return
+    if (!item || root.fetching) return
     if (item.path && item.path !== "") {
       root.selectLocalFile(item.path, item.title)
       return
     }
     if (!item.url || item.url === "") return
-    if (galleryProc.running) galleryProc.running = false
     root.fetching = true
-    root.pendingGalleryKind = "fetch"
     root.pendingFetchLabel = String(item.title || item.id || "Image")
-    root.galleryStdout = ""
-    root.galleryStderr = ""
-    galleryProc.command = [root.binPath, "fetch", "--id", String(item.id), "--url", String(item.url)]
-    galleryProc.running = true
+    root.fetchStdout = ""
+    root.fetchStderr = ""
+    fetchProc.command = [root.binPath, "fetch", "--id", String(item.id), "--url", String(item.url)]
+    fetchProc.running = true
   }
 
   function refreshHistory() {
@@ -351,6 +355,9 @@ BarWidget {
       root.refreshHistory()
     }
   }
+
+  onTargetColsChanged: if (root.popupOpen && root.imagePath !== "") root.scheduleRender()
+  onTargetRowsChanged: if (root.popupOpen && root.imagePath !== "") root.scheduleRender()
 
   Timer {
     id: renderDebounce
@@ -473,45 +480,79 @@ BarWidget {
   }
 
   Process {
-    id: galleryProc
+    id: presetsProc
     stdout: SplitParser {
       splitMarker: ""
-      onRead: function(data) { root.galleryStdout += data }
+      onRead: function(data) { root.presetsStdout += data }
     }
     stderr: SplitParser {
       splitMarker: ""
-      onRead: function(data) { root.galleryStderr += data }
+      onRead: function(data) { root.presetsStderr += data }
     }
     onExited: function(exitCode) {
-      var kind = root.pendingGalleryKind
-      root.pendingGalleryKind = ""
-      root.searching = false
-      root.fetching = false
-      var parsed = root.parseJson(root.galleryStdout)
+      var parsed = root.parseJson(root.presetsStdout)
       if (!parsed || parsed.ok !== true) {
-        var err = parsed && parsed.error ? String(parsed.error) : (root.galleryStderr.trim() || strings.t("panel.error.binaryMissing"))
+        var err = parsed && parsed.error ? String(parsed.error) : (root.presetsStderr.trim() || strings.t("panel.error.binaryMissing"))
         root.setStatus(strings.t("panel.error.generic").arg(err), true)
         return
       }
-      if (kind === "presets") {
-        var items = Array.isArray(parsed.items) ? parsed.items : []
-        // Put the Omarchy logo first in the gallery.
-        items.sort(function(a, b) {
-          if (a.id === "local:omarchy") return -1
-          if (b.id === "local:omarchy") return 1
-          return 0
-        })
-        root.presetItems = items
-        if (root.imagePath === "" && root.presetItems.length > 0 && root.presetItems[0].path) {
-          root.selectLocalFile(root.presetItems[0].path, root.presetItems[0].title)
-        }
-      } else if (kind === "search") {
-        root.searchItems = Array.isArray(parsed.items) ? parsed.items : []
-      } else if (kind === "fetch") {
-        var path = String(parsed.path || "")
-        if (path !== "") {
-          root.selectLocalFile(path, root.pendingFetchLabel)
-        }
+      var items = Array.isArray(parsed.items) ? parsed.items : []
+      items.sort(function(a, b) {
+        if (a.id === "local:omarchy") return -1
+        if (b.id === "local:omarchy") return 1
+        return 0
+      })
+      root.presetItems = items
+      if (root.imagePath === "" && root.presetItems.length > 0 && root.presetItems[0].path) {
+        root.selectLocalFile(root.presetItems[0].path, root.presetItems[0].title)
+      }
+    }
+  }
+
+  Process {
+    id: searchProc
+    stdout: SplitParser {
+      splitMarker: ""
+      onRead: function(data) { root.searchStdout += data }
+    }
+    stderr: SplitParser {
+      splitMarker: ""
+      onRead: function(data) { root.searchStderr += data }
+    }
+    onExited: function(exitCode) {
+      if (root.activeSearchSeq !== root.searchSeq) return
+      root.searching = false
+      var parsed = root.parseJson(root.searchStdout)
+      if (!parsed || parsed.ok !== true) {
+        var err = parsed && parsed.error ? String(parsed.error) : (root.searchStderr.trim() || strings.t("panel.error.binaryMissing"))
+        root.setStatus(strings.t("panel.error.generic").arg(err), true)
+        return
+      }
+      root.searchItems = Array.isArray(parsed.items) ? parsed.items : []
+    }
+  }
+
+  Process {
+    id: fetchProc
+    stdout: SplitParser {
+      splitMarker: ""
+      onRead: function(data) { root.fetchStdout += data }
+    }
+    stderr: SplitParser {
+      splitMarker: ""
+      onRead: function(data) { root.fetchStderr += data }
+    }
+    onExited: function(exitCode) {
+      root.fetching = false
+      var parsed = root.parseJson(root.fetchStdout)
+      if (!parsed || parsed.ok !== true) {
+        var err = parsed && parsed.error ? String(parsed.error) : (root.fetchStderr.trim() || strings.t("panel.error.binaryMissing"))
+        root.setStatus(strings.t("panel.error.generic").arg(err), true)
+        return
+      }
+      var path = String(parsed.path || "")
+      if (path !== "") {
+        root.selectLocalFile(path, root.pendingFetchLabel)
       }
     }
   }

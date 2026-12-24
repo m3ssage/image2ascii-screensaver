@@ -1,9 +1,14 @@
 //! Monochrome image-to-ASCII rendering pipeline (braille, block, ramp, edges).
 
+use std::io::{Cursor, Read};
 use std::path::Path;
 
-use image::{imageops::FilterType, Rgba, RgbaImage};
+use image::{imageops::FilterType, ImageReader, Limits, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
+
+const MAX_LOCAL_FILE_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_IMAGE_DIM: u32 = 16_384;
+const MAX_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
 
 use crate::crop::apply_crop;
 use crate::dither::{quantize, DitherMode};
@@ -196,10 +201,18 @@ const QUADRANT_GLYPHS: [char; 16] = [
 const BLOCK_TARGETS: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 const EDGE_GLYPHS: [char; 4] = ['-', '|', '/', '\\'];
 
-/// Load raster images via `image` or SVGs via `resvg` (rasterised at crisp resolution).
+/// Load raster images via `image` or SVGs via `resvg` (rasterised at crisp resolution),
+/// enforcing file-size and decode-allocation limits against decompression bombs.
 pub fn load_image(path: &Path) -> Result<RgbaImage, String> {
-    let bytes = std::fs::read(path)
+    let file = std::fs::File::open(path)
         .map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_LOCAL_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+    if bytes.len() as u64 > MAX_LOCAL_FILE_BYTES {
+        return Err("image file exceeds 50 MB limit".into());
+    }
     load_image_bytes(&bytes, path.extension().and_then(|s| s.to_str()))
 }
 
@@ -217,7 +230,17 @@ pub fn load_image_bytes(bytes: &[u8], ext_hint: Option<&str>) -> Result<RgbaImag
         return render_svg(bytes);
     }
 
-    let dyn_img = image::load_from_memory(bytes)
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("unsupported or corrupt image: {}", e))?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_IMAGE_DIM);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    reader.limits(limits);
+
+    let dyn_img = reader
+        .decode()
         .map_err(|e| format!("unsupported or corrupt image: {}", e))?;
     Ok(dyn_img.to_rgba8())
 }
@@ -518,16 +541,16 @@ fn render_braille(
         for cx in 0..cols {
             let mut bits = 0u8;
             let mut any_valid = false;
-            for dy in 0..4 {
+            for (dy, row_bits) in BRAILLE_BITS.iter().enumerate() {
                 let srow = (cy * 4 + dy) * gw;
-                for dx in 0..2 {
+                for (dx, &bit) in row_bits.iter().enumerate() {
                     let i = srow + cx * 2 + dx;
                     if !valid[i] {
                         continue;
                     }
                     any_valid = true;
                     if indices[i] != 0 {
-                        bits |= BRAILLE_BITS[dy][dx];
+                        bits |= bit;
                     }
                 }
             }

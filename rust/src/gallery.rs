@@ -16,8 +16,30 @@ use crate::storage::cache_home;
 
 const PLUGIN_ID: &str = "m3ssage.image2ascii-screensaver";
 const MAX_DOWNLOAD_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_SEARCH_JSON_BYTES: u64 = 1024 * 1024;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
 const USER_AGENT: &str = "image2ascii-screensaver/0.1 (Omarchy plugin; https://github.com/m3ssage/image2ascii-screensaver)";
+
+fn build_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_read(HTTP_TIMEOUT)
+        .timeout_connect(HTTP_TIMEOUT)
+        .redirects(2)
+        .user_agent(USER_AGENT)
+        .build()
+}
+
+fn read_bounded_json(resp: ureq::Response) -> Option<serde_json::Value> {
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(MAX_SEARCH_JSON_BYTES + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > MAX_SEARCH_JSON_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&buf).ok()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GalleryItem {
@@ -146,11 +168,7 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
         }
     }
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout_read(HTTP_TIMEOUT)
-        .timeout_connect(HTTP_TIMEOUT)
-        .user_agent(USER_AGENT)
-        .build();
+    let agent = build_agent();
 
     // 2. Iconify SVG icon search (200k+ real verified icons; zero 404s).
     let iconify_url = format!(
@@ -158,31 +176,33 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
         url_encode(trimmed)
     );
     if let Ok(resp) = agent.get(&iconify_url).call() {
-        if let Ok(val) = resp.into_json::<serde_json::Value>() {
-            if let Some(icons) = val.get("icons").and_then(|v| v.as_array()) {
-                for icon_val in icons.iter().take(8) {
-                    let Some(full) = icon_val.as_str() else { continue };
-                    let Some((prefix, name)) = full.split_once(':') else { continue };
-                    if prefix.is_empty()
-                        || name.is_empty()
-                        || !prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-                        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                    {
-                        continue;
+        if is_allowed_url(resp.get_url()) {
+            if let Some(val) = read_bounded_json(resp) {
+                if let Some(icons) = val.get("icons").and_then(|v| v.as_array()) {
+                    for icon_val in icons.iter().take(8) {
+                        let Some(full) = icon_val.as_str() else { continue };
+                        let Some((prefix, name)) = full.split_once(':') else { continue };
+                        if prefix.is_empty()
+                            || name.is_empty()
+                            || !prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                            || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                        {
+                            continue;
+                        }
+                        let url = format!(
+                            "https://api.iconify.design/{}/{}.svg?color=%23ffffff&height=512",
+                            prefix, name
+                        );
+                        let pretty = name.replace(['-', '_'], " ");
+                        results.push(GalleryItem {
+                            id: format!("iconify:{}_{}", prefix, name),
+                            title: format!("{} ({})", pretty, prefix),
+                            source: "iconify".to_string(),
+                            category: "Icon".to_string(),
+                            path: None,
+                            url: Some(url),
+                        });
                     }
-                    let url = format!(
-                        "https://api.iconify.design/{}/{}.svg?color=%23ffffff&height=512",
-                        prefix, name
-                    );
-                    let pretty = name.replace(['-', '_'], " ");
-                    results.push(GalleryItem {
-                        id: format!("iconify:{}_{}", prefix, name),
-                        title: format!("{} ({})", pretty, prefix),
-                        source: "iconify".to_string(),
-                        category: "Icon".to_string(),
-                        path: None,
-                        url: Some(url),
-                    });
                 }
             }
         }
@@ -196,7 +216,8 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
     );
 
     if let Ok(resp) = agent.get(&api_url).call() {
-        if let Ok(val) = resp.into_json::<serde_json::Value>() {
+        if resp.get_url().starts_with("https://commons.wikimedia.org/") {
+            if let Some(val) = read_bounded_json(resp) {
             if let Some(pages) = val
                 .get("query")
                 .and_then(|q| q.get("pages"))
@@ -244,6 +265,7 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
                     });
                 }
             }
+            }
         }
     }
 
@@ -282,16 +304,17 @@ pub fn fetch_url(id: &str, url: &str) -> Result<PathBuf, String> {
         return Ok(cached);
     }
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout_read(HTTP_TIMEOUT)
-        .timeout_connect(HTTP_TIMEOUT)
-        .user_agent(USER_AGENT)
-        .build();
+    let agent = build_agent();
 
     let resp = agent
         .get(url)
         .call()
         .map_err(|e| format!("download failed: {}", e))?;
+
+    // Re-validate after any HTTP redirect so redirects cannot escape the allowlist.
+    if !is_allowed_url(resp.get_url()) {
+        return Err("blocked redirect: final URL is outside allowed hosts".into());
+    }
 
     let mut bytes = Vec::new();
     resp.into_reader()

@@ -1,9 +1,11 @@
 //! Atomic writes to ~/.config/omarchy/branding/screensaver.txt, staging for
 //! live preview, and deduplicated timestamped backup history.
 
-use std::fs;
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -62,7 +64,26 @@ pub fn runtime_dir() -> PathBuf {
             return PathBuf::from(rt).join(PLUGIN_ID);
         }
     }
-    std::env::temp_dir().join(PLUGIN_ID)
+    let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
+    let safe_user: String = user
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(32)
+        .collect();
+    std::env::temp_dir().join(format!("{}-{}", PLUGIN_ID, safe_user))
+}
+
+fn safe_backup_path(filename: &str) -> Result<PathBuf, String> {
+    if filename.is_empty()
+        || filename == "."
+        || filename == ".."
+        || filename.contains('/')
+        || filename.contains('\\')
+        || Path::new(filename).file_name() != Some(OsStr::new(filename))
+    {
+        return Err(format!("invalid backup filename: {}", filename));
+    }
+    Ok(backups_dir().join(filename))
 }
 
 fn home_dir() -> PathBuf {
@@ -133,15 +154,24 @@ fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    let mut file = fs::File::create(&tmp)
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), nanos));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
         .map_err(|e| format!("cannot create {}: {}", tmp.display(), e))?;
-    file.write_all(content.as_bytes())
-        .map_err(|e| format!("cannot write {}: {}", tmp.display(), e))?;
-    file.sync_all()
-        .map_err(|e| format!("cannot sync {}: {}", tmp.display(), e))?;
-    fs::rename(&tmp, path)
-        .map_err(|e| format!("cannot replace {}: {}", path.display(), e))?;
+    if let Err(e) = file.write_all(content.as_bytes()).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {}", tmp.display(), e));
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("cannot replace {}: {}", path.display(), e)
+    })?;
     Ok(())
 }
 
@@ -206,7 +236,9 @@ fn record_snapshot(content: &str, label: &str, mark_original_if_first: bool) -> 
     while index.entries.len() > MAX_BACKUPS {
         if let Some(pos) = index.entries.iter().rposition(|e| !e.is_original) {
             let removed = index.entries.remove(pos);
-            let _ = fs::remove_file(backups_dir().join(&removed.filename));
+            if let Ok(path) = safe_backup_path(&removed.filename) {
+                let _ = fs::remove_file(path);
+            }
         } else {
             break;
         }
@@ -245,12 +277,11 @@ pub fn apply_screensaver(art: &str, label: &str) -> Result<(PathBuf, Option<Back
 }
 
 pub fn list_backups() -> Vec<BackupEntry> {
-    let dir = backups_dir();
     let index = load_index();
     index
         .entries
         .into_iter()
-        .filter(|e| dir.join(&e.filename).exists())
+        .filter(|e| safe_backup_path(&e.filename).is_ok_and(|p| p.exists()))
         .collect()
 }
 
@@ -260,7 +291,7 @@ pub fn read_backup(id: &str) -> Result<(BackupEntry, String), String> {
         .into_iter()
         .find(|e| e.id == id)
         .ok_or_else(|| format!("backup not found: {}", id))?;
-    let path = backups_dir().join(&entry.filename);
+    let path = safe_backup_path(&entry.filename)?;
     let art = fs::read_to_string(&path)
         .map_err(|e| format!("cannot read backup {}: {}", path.display(), e))?;
     Ok((entry, art))
@@ -280,7 +311,9 @@ pub fn delete_backup(id: &str) -> Result<(), String> {
         return Err(format!("backup not found: {}", id));
     };
     let removed = index.entries.remove(pos);
-    let _ = fs::remove_file(backups_dir().join(&removed.filename));
+    if let Ok(path) = safe_backup_path(&removed.filename) {
+        let _ = fs::remove_file(path);
+    }
     save_index(&index)?;
     Ok(())
 }
