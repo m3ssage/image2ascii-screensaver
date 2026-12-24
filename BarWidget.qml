@@ -588,12 +588,15 @@ BarWidget {
     }
   }
 
-  PopupCard {
+  // KeyboardPanel (layer-shell card) rather than PopupCard (xdg-popup) so the
+  // Gallery search TextField receives Wayland keyboard focus and typing.
+  KeyboardPanel {
     id: popup
     anchorItem: root
     bar: root.bar
     owner: root
     open: root.popupOpen
+    focusTarget: root.activeTab === "gallery" ? searchField : mainColumn
     contentWidth: popup.fittedContentWidth(Style.space(560))
     contentHeight: popup.fittedContentHeight(mainColumn.implicitHeight)
 
@@ -601,6 +604,11 @@ BarWidget {
       id: mainColumn
       width: parent.width
       spacing: Style.space(10)
+
+      Keys.onEscapePressed: function(event) {
+        root.close()
+        event.accepted = true
+      }
 
       // Header + Tabs + Info button
       Row {
@@ -633,6 +641,7 @@ BarWidget {
           onChanged: function(v) {
             root.activeTab = v
             if (v === "history") root.refreshHistory()
+            if (v === "gallery") Qt.callLater(function() { searchField.forceActiveFocus() })
           }
         }
 
@@ -1246,12 +1255,18 @@ BarWidget {
             width: parent.width - searchBtn.implicitWidth - Style.space(6)
             text: root.searchQuery
             placeholderText: strings.t("panel.gallery.searchPlaceholder")
+            selectByMouse: true
+            activeFocusOnTab: true
             foreground: Commons.Color.popups.text
             accent: Commons.Color.accent
             font.pixelSize: Style.font.bodySmall
             onTextEdited: root.searchQuery = text
             Keys.onReturnPressed: root.runSearch()
             Keys.onEnterPressed: root.runSearch()
+            Keys.onEscapePressed: function(event) {
+              root.close()
+              event.accepted = true
+            }
           }
 
           Button {
