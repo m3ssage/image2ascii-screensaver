@@ -39,6 +39,14 @@ omarchy plugin add https://github.com/m3ssage/image2ascii-screensaver --enable
 - **From `release` branch (default)**: none—ships a self-contained stripped `linux-x86_64` Rust binary (`bin/image2ascii-screensaver`) and uses Omarchy's built-in `omarchy-launch-screensaver`.
 - **Building from source (`main` branch)**: Rust (`cargo` / `rustc` stable).
 
+## Updating
+
+```bash
+omarchy plugin update m3ssage.image2ascii-screensaver
+```
+
+Or update all installed Omarchy plugins at once with `omarchy plugin update` (or via **OmaPlug**). Your current `screensaver.txt` and backup history are stored outside the plugin folder and are preserved across updates.
+
 ## Removal
 
 ```bash
