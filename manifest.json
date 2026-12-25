@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "m3ssage.image2ascii-screensaver",
+  "name": "Image2ASCII Screensaver",
+  "version": "1.0.0",
+  "author": "m3ssage",
+  "license": "MIT",
+  "description": "Turn local images, presets, or online icons into an Omarchy screensaver with live preview and backup history.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Image2ASCII Screensaver",
+    "description": "Convert images into ASCII/Braille screensavers with live preview and backup history",
+    "category": "Appearance",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
