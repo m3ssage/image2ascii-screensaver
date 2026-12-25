@@ -47,5 +47,5 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_branch: release
           publish_dir: ./dist
-          force_orphan: true
+          force_orphan: false
           commit_message: "release: build ${{ github.sha }}"
