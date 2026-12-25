@@ -71,3 +71,17 @@ Then validate and inspect with Omarchy's plugin tools:
 omarchy plugin validate .
 omarchy agent look plugin .
 ```
+
+## Changelog
+
+### v1.0.1
+- Added thumbnail previews for presets, icons, and search results in the **Gallery** tab.
+- Kept linear commit history on the `release` branch (`force_orphan: false`) so `omarchy plugin update` fast-forwards cleanly.
+- Switched CI publishing to `v*` tags and manual dispatch, and documented updating and removal in the README.
+
+### v1.0.0
+- Initial public release: self-contained Rust monochrome renderer (`braille`, `block`, `ramp`, `edges`) with `diffusion` / `ordered` / `noise` dithering, auto-crop, and tone/transform controls.
+- Monitor-proportioned drag-to-pan and scroll-to-zoom preview canvas respecting HiDPI scale and measured font aspect ratio.
+- Support for PNG, JPEG, WebP, GIF, BMP, ICO, SVG, TIFF, TGA, PNM, QOI, and plain-text ASCII/Braille art (`.txt`, `.asc`, `.ans`, `.art`) with one-click **Current** loader.
+- Built-in presets (including the Omarchy logo), curated Simple Icons, Iconify SVG search, and Wikimedia Commons search.
+- Fullscreen preview via `omarchy-launch-screensaver`, atomic writes to `screensaver.txt`, SHA-256-deduplicated backup history, stock reset, and About/Support info card.
