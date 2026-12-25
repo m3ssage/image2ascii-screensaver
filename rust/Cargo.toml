@@ -1,6 +1,6 @@
 [package]
 name = "image2ascii-screensaver"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Self-contained monochrome image-to-ASCII renderer and screensaver manager for Omarchy"
 license = "MIT"
