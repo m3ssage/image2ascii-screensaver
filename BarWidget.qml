@@ -1313,15 +1313,58 @@ BarWidget {
               delegate: Rectangle {
                 required property var modelData
                 width: galleryCol.width
-                height: Style.space(34)
+                height: Style.space(46)
                 radius: Style.cornerRadius
                 color: itemMouse.containsMouse ? root.surfaceBorder : root.surfaceBg
 
                 Row {
                   anchors.fill: parent
-                  anchors.leftMargin: Style.space(10)
+                  anchors.leftMargin: Style.space(6)
                   anchors.rightMargin: Style.space(10)
-                  spacing: Style.space(8)
+                  spacing: Style.space(10)
+
+                  Rectangle {
+                    id: thumbBox
+                    width: Style.space(34)
+                    height: Style.space(34)
+                    radius: Math.max(2, Style.cornerRadius - 2)
+                    color: Commons.Color.background
+                    border.width: 1
+                    border.color: root.surfaceBorder
+                    anchors.verticalCenter: parent.verticalCenter
+                    clip: true
+
+                    Image {
+                      id: thumbImg
+                      anchors.fill: parent
+                      anchors.margins: Style.space(3)
+                      asynchronous: true
+                      cache: true
+                      smooth: true
+                      mipmap: true
+                      fillMode: Image.PreserveAspectFit
+                      sourceSize.width: 64
+                      sourceSize.height: 64
+                      source: {
+                        if (root.activeTab !== "gallery") return ""
+                        if (modelData.path && modelData.path !== "")
+                          return "file://" + modelData.path
+                        if (modelData.url && modelData.url !== "")
+                          return String(modelData.url)
+                        return ""
+                      }
+                    }
+
+                    Text {
+                      visible: thumbImg.status !== Image.Ready
+                      anchors.centerIn: parent
+                      textFormat: Text.PlainText
+                      text: thumbImg.status === Image.Loading ? "…" : "\u{F02E9}"
+                      color: root.dimText
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
 
                   Text {
                     textFormat: Text.PlainText
@@ -1330,7 +1373,7 @@ BarWidget {
                     font.family: Style.font.family
                     font.pixelSize: Style.font.bodySmall
                     elide: Text.ElideRight
-                    width: parent.width - catTag.implicitWidth - Style.space(8)
+                    width: Math.max(60, parent.width - thumbBox.width - catTag.implicitWidth - Style.space(20))
                     anchors.verticalCenter: parent.verticalCenter
                   }
 
