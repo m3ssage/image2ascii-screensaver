@@ -84,6 +84,9 @@ omarchy agent look plugin .
 
 ## Changelog
 
+### v1.0.3
+- Disabled automatic HTTP redirects (`redirects(0)`) in the Rust gallery client and validated every redirect `Location` hop against the HTTPS host allowlist *before* sending any request.
+
 ### v1.0.2
 - Signed prebuilt `release` binaries with GitHub SLSA Build Provenance attestations (`actions/attest-build-provenance`), published `SHA256SUMS`, and attached release assets to GitHub Releases.
 - Routed all Gallery thumbnail loading through the Rust backend (`thumbs` subcommand) with strict HTTPS host allowlisting, redirect host re-validation, transfer caps, decode validation, and local ≤64×64 PNG caching so Qt never loads remote URLs directly.
