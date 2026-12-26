@@ -2,8 +2,9 @@
 //!
 //! Network access is strictly bounded to fixed HTTPS hosts (`cdn.simpleicons.org`,
 //! `api.iconify.design`, `commons.wikimedia.org`, `upload.wikimedia.org`, and
-//! `thumb.wikimedia.org`), with timeouts, per-request and batch transfer caps,
-//! redirect host re-validation, and image-decode validation before anything is cached.
+//! `thumb.wikimedia.org`), with automatic redirects disabled, per-hop redirect
+//! destination validation before following, timeouts, per-request and batch
+//! transfer caps, and image-decode validation before anything is cached.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -24,21 +25,101 @@ const MAX_THUMB_BATCH_BYTES: u64 = 6 * 1024 * 1024;
 const MAX_THUMB_BATCH: usize = 20;
 const THUMB_MAX_DIM: u32 = 64;
 const MAX_SEARCH_JSON_BYTES: u64 = 1024 * 1024;
+const MAX_REDIRECTS: usize = 2;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
 const THUMB_TIMEOUT: Duration = Duration::from_secs(5);
 const USER_AGENT: &str = "image2ascii-screensaver/1.0 (Omarchy plugin; https://github.com/m3ssage/image2ascii-screensaver)";
+
+const ALLOWED_MEDIA_HOSTS: &[&str] = &[
+    "cdn.simpleicons.org",
+    "api.iconify.design",
+    "upload.wikimedia.org",
+    "thumb.wikimedia.org",
+];
 
 fn build_agent_with_timeout(timeout: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_read(timeout)
         .timeout_connect(timeout)
-        .redirects(2)
+        // Automatic redirects are disabled; every redirect hop is validated
+        // against the host allowlist by `get_allowed` before any request is sent.
+        .redirects(0)
         .user_agent(USER_AGENT)
         .build()
 }
 
 fn build_agent() -> ureq::Agent {
     build_agent_with_timeout(HTTP_TIMEOUT)
+}
+
+fn https_origin(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://")?;
+    let (authority, _) = rest.split_once('/')?;
+    if authority.is_empty() {
+        return None;
+    }
+    Some(&url[.."https://".len() + authority.len()])
+}
+
+fn resolve_redirect_target(
+    current_url: &str,
+    location: &str,
+    allowed_hosts: &[&str],
+) -> Option<String> {
+    let loc = location.trim();
+    if loc.is_empty() || loc.contains('\r') || loc.contains('\n') {
+        return None;
+    }
+    let next = if loc.starts_with("https://") {
+        loc.to_string()
+    } else if loc.starts_with('/') && !loc.starts_with("//") {
+        let origin = https_origin(current_url)?;
+        format!("{}{}", origin, loc)
+    } else {
+        return None;
+    };
+    if has_allowed_https_host(&next, allowed_hosts) {
+        Some(next)
+    } else {
+        None
+    }
+}
+
+/// Perform an HTTPS GET with automatic redirects disabled, validating both the
+/// initial URL and every redirect `Location` destination *before* sending any
+/// request to that host.
+fn get_allowed(
+    agent: &ureq::Agent,
+    url: &str,
+    allowed_hosts: &[&str],
+) -> Result<(String, ureq::Response), String> {
+    let mut current = url.to_string();
+    for hop in 0..=MAX_REDIRECTS {
+        if !has_allowed_https_host(&current, allowed_hosts) {
+            return Err("blocked URL: destination is outside allowed hosts".into());
+        }
+        let resp = agent
+            .get(&current)
+            .call()
+            .map_err(|e| format!("download failed: {}", e))?;
+        let status = resp.status();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if hop == MAX_REDIRECTS {
+                return Err("too many redirects".into());
+            }
+            let loc = resp
+                .header("location")
+                .ok_or_else(|| "redirect missing Location header".to_string())?;
+            current = resolve_redirect_target(&current, loc, allowed_hosts)
+                .ok_or_else(|| "blocked redirect: destination is outside allowed hosts".to_string())?;
+            continue;
+        }
+        if (200..300).contains(&status) {
+            return Ok((current, resp));
+        }
+        return Err(format!("unexpected HTTP status {}", status));
+    }
+    Err("too many redirects".into())
 }
 
 fn read_bounded_json(resp: ureq::Response) -> Option<serde_json::Value> {
@@ -226,37 +307,35 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
         "https://api.iconify.design/search?query={}&limit=8",
         url_encode(trimmed)
     );
-    if let Ok(resp) = agent.get(&iconify_url).call() {
-        if is_allowed_url(resp.get_url()) {
-            if let Some(val) = read_bounded_json(resp) {
-                if let Some(icons) = val.get("icons").and_then(|v| v.as_array()) {
-                    for icon_val in icons.iter().take(8) {
-                        let Some(full) = icon_val.as_str() else { continue };
-                        let Some((prefix, name)) = full.split_once(':') else { continue };
-                        if prefix.is_empty()
-                            || name.is_empty()
-                            || !prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-                            || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                        {
-                            continue;
-                        }
-                        let url = format!(
-                            "https://api.iconify.design/{}/{}.svg?color=%23ffffff&height=512",
-                            prefix, name
-                        );
-                        let id = format!("iconify:{}_{}", prefix, name);
-                        let thumb_path = cached_thumb_path(&id);
-                        let pretty = name.replace(['-', '_'], " ");
-                        results.push(GalleryItem {
-                            id,
-                            title: format!("{} ({})", pretty, prefix),
-                            source: "iconify".to_string(),
-                            category: "Icon".to_string(),
-                            path: None,
-                            url: Some(url),
-                            thumb_path,
-                        });
+    if let Ok((_final_url, resp)) = get_allowed(&agent, &iconify_url, &["api.iconify.design"]) {
+        if let Some(val) = read_bounded_json(resp) {
+            if let Some(icons) = val.get("icons").and_then(|v| v.as_array()) {
+                for icon_val in icons.iter().take(8) {
+                    let Some(full) = icon_val.as_str() else { continue };
+                    let Some((prefix, name)) = full.split_once(':') else { continue };
+                    if prefix.is_empty()
+                        || name.is_empty()
+                        || !prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    {
+                        continue;
                     }
+                    let url = format!(
+                        "https://api.iconify.design/{}/{}.svg?color=%23ffffff&height=512",
+                        prefix, name
+                    );
+                    let id = format!("iconify:{}_{}", prefix, name);
+                    let thumb_path = cached_thumb_path(&id);
+                    let pretty = name.replace(['-', '_'], " ");
+                    results.push(GalleryItem {
+                        id,
+                        title: format!("{} ({})", pretty, prefix),
+                        source: "iconify".to_string(),
+                        category: "Icon".to_string(),
+                        path: None,
+                        url: Some(url),
+                        thumb_path,
+                    });
                 }
             }
         }
@@ -269,9 +348,8 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
         url_encode(trimmed)
     );
 
-    if let Ok(resp) = agent.get(&api_url).call() {
-        if has_allowed_https_host(resp.get_url(), &["commons.wikimedia.org"]) {
-            if let Some(val) = read_bounded_json(resp) {
+    if let Ok((_final_url, resp)) = get_allowed(&agent, &api_url, &["commons.wikimedia.org"]) {
+        if let Some(val) = read_bounded_json(resp) {
             if let Some(pages) = val
                 .get("query")
                 .and_then(|q| q.get("pages"))
@@ -322,7 +400,6 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
                     });
                 }
             }
-            }
         }
     }
 
@@ -352,15 +429,7 @@ fn has_allowed_https_host(url: &str, allowed_hosts: &[&str]) -> bool {
 }
 
 pub fn is_allowed_url(url: &str) -> bool {
-    has_allowed_https_host(
-        url,
-        &[
-            "cdn.simpleicons.org",
-            "api.iconify.design",
-            "upload.wikimedia.org",
-            "thumb.wikimedia.org",
-        ],
-    )
+    has_allowed_https_host(url, ALLOWED_MEDIA_HOSTS)
 }
 
 fn is_svg_url(url: &str) -> bool {
@@ -401,13 +470,9 @@ pub fn fetch_thumbs(items: &[ThumbRequest]) -> BTreeMap<String, String> {
         }
         let per_item_cap = MAX_THUMB_BYTES.min(remaining);
 
-        let Ok(resp) = agent.get(&item.url).call() else {
+        let Ok((final_url, resp)) = get_allowed(&agent, &item.url, ALLOWED_MEDIA_HOSTS) else {
             continue;
         };
-        let final_url = resp.get_url().to_string();
-        if !is_allowed_url(&final_url) {
-            continue;
-        }
 
         let mut bytes = Vec::new();
         if resp
@@ -466,16 +531,7 @@ pub fn fetch_url(id: &str, url: &str) -> Result<PathBuf, String> {
     }
 
     let agent = build_agent();
-
-    let resp = agent
-        .get(url)
-        .call()
-        .map_err(|e| format!("download failed: {}", e))?;
-
-    // Re-validate after any HTTP redirect so redirects cannot escape the allowlist.
-    if !is_allowed_url(resp.get_url()) {
-        return Err("blocked redirect: final URL is outside allowed hosts".into());
-    }
+    let (_final_url, resp) = get_allowed(&agent, url, ALLOWED_MEDIA_HOSTS)?;
 
     let mut bytes = Vec::new();
     resp.into_reader()
@@ -552,5 +608,41 @@ mod tests {
         ];
         let out = fetch_thumbs(&reqs);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn redirect_targets_are_validated_before_following() {
+        let base = "https://cdn.simpleicons.org/rust/ffffff";
+        assert_eq!(
+            resolve_redirect_target(base, "/rust/ffffff?v=2", ALLOWED_MEDIA_HOSTS).as_deref(),
+            Some("https://cdn.simpleicons.org/rust/ffffff?v=2")
+        );
+        assert_eq!(
+            resolve_redirect_target(
+                base,
+                "https://upload.wikimedia.org/wikipedia/commons/a/ab/Test.png",
+                ALLOWED_MEDIA_HOSTS
+            )
+            .as_deref(),
+            Some("https://upload.wikimedia.org/wikipedia/commons/a/ab/Test.png")
+        );
+
+        // External host, protocol-relative, HTTP downgrade, and non-root relative must be rejected.
+        assert_eq!(
+            resolve_redirect_target(base, "https://evil.example/payload.png", ALLOWED_MEDIA_HOSTS),
+            None
+        );
+        assert_eq!(
+            resolve_redirect_target(base, "//evil.example/payload.png", ALLOWED_MEDIA_HOSTS),
+            None
+        );
+        assert_eq!(
+            resolve_redirect_target(base, "http://cdn.simpleicons.org/rust/ffffff", ALLOWED_MEDIA_HOSTS),
+            None
+        );
+        assert_eq!(
+            resolve_redirect_target(base, "relative/path.svg", ALLOWED_MEDIA_HOSTS),
+            None
+        );
     }
 }

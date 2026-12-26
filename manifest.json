@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "m3ssage.image2ascii-screensaver",
   "name": "Image2ASCII Screensaver",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "m3ssage",
   "license": "MIT",
   "description": "Turn local images, presets, or online icons into an Omarchy screensaver with live preview and backup history.",
