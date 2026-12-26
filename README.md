@@ -39,6 +39,16 @@ omarchy plugin add https://github.com/m3ssage/image2ascii-screensaver --enable
 - **From `release` branch (default)**: none—ships a self-contained stripped `linux-x86_64` Rust binary (`bin/image2ascii-screensaver`) and uses Omarchy's built-in `omarchy-launch-screensaver`.
 - **Building from source (`main` branch)**: Rust (`cargo` / `rustc` stable).
 
+## Verifying the Prebuilt Binary
+
+Every `release` build is compiled on GitHub-hosted runners by [`.github/workflows/release.yml`](.github/workflows/release.yml), accompanied by `SHA256SUMS`, and signed with a SLSA Build Provenance attestation (`actions/attest-build-provenance`) binding the binary's SHA-256 digest to the exact source commit:
+
+```bash
+gh attestation verify \
+  ~/.config/omarchy/plugins/m3ssage.image2ascii-screensaver/bin/image2ascii-screensaver \
+  --repo m3ssage/image2ascii-screensaver
+```
+
 ## Updating
 
 ```bash
@@ -73,6 +83,10 @@ omarchy agent look plugin .
 ```
 
 ## Changelog
+
+### v1.0.2
+- Signed prebuilt `release` binaries with GitHub SLSA Build Provenance attestations (`actions/attest-build-provenance`), published `SHA256SUMS`, and attached release assets to GitHub Releases.
+- Routed all Gallery thumbnail loading through the Rust backend (`thumbs` subcommand) with strict HTTPS host allowlisting, redirect host re-validation, transfer caps, decode validation, and local ≤64×64 PNG caching so Qt never loads remote URLs directly.
 
 ### v1.0.1
 - Added thumbnail previews for presets, icons, and search results in the **Gallery** tab.
