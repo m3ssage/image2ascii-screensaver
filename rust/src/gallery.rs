@@ -1,14 +1,17 @@
-//! Bundled offline presets, curated Simple Icons, and safe Wikimedia Commons search.
+//! Bundled offline presets, curated Simple Icons, Iconify, and Wikimedia Commons search.
 //!
-//! Network access is strictly bounded to fixed HTTPS hosts (`cdn.simpleicons.org`
-//! and `commons.wikimedia.org` / `upload.wikimedia.org`), with timeouts, size
-//! limits, and image-decode validation before anything is cached.
+//! Network access is strictly bounded to fixed HTTPS hosts (`cdn.simpleicons.org`,
+//! `api.iconify.design`, `commons.wikimedia.org`, `upload.wikimedia.org`, and
+//! `thumb.wikimedia.org`), with timeouts, per-request and batch transfer caps,
+//! redirect host re-validation, and image-decode validation before anything is cached.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use image::DynamicImage;
 use serde::{Deserialize, Serialize};
 
 use crate::render::load_image_bytes;
@@ -16,17 +19,26 @@ use crate::storage::cache_home;
 
 const PLUGIN_ID: &str = "m3ssage.image2ascii-screensaver";
 const MAX_DOWNLOAD_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_THUMB_BYTES: u64 = 1024 * 1024;
+const MAX_THUMB_BATCH_BYTES: u64 = 6 * 1024 * 1024;
+const MAX_THUMB_BATCH: usize = 20;
+const THUMB_MAX_DIM: u32 = 64;
 const MAX_SEARCH_JSON_BYTES: u64 = 1024 * 1024;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
+const THUMB_TIMEOUT: Duration = Duration::from_secs(5);
 const USER_AGENT: &str = "image2ascii-screensaver/1.0 (Omarchy plugin; https://github.com/m3ssage/image2ascii-screensaver)";
 
-fn build_agent() -> ureq::Agent {
+fn build_agent_with_timeout(timeout: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new()
-        .timeout_read(HTTP_TIMEOUT)
-        .timeout_connect(HTTP_TIMEOUT)
+        .timeout_read(timeout)
+        .timeout_connect(timeout)
         .redirects(2)
         .user_agent(USER_AGENT)
         .build()
+}
+
+fn build_agent() -> ureq::Agent {
+    build_agent_with_timeout(HTTP_TIMEOUT)
 }
 
 fn read_bounded_json(resp: ureq::Response) -> Option<serde_json::Value> {
@@ -45,12 +57,44 @@ fn read_bounded_json(resp: ureq::Response) -> Option<serde_json::Value> {
 pub struct GalleryItem {
     pub id: String,
     pub title: String,
-    pub source: String, // "local" | "simpleicons" | "wikimedia"
+    pub source: String, // "local" | "simpleicons" | "iconify" | "wikimedia"
     pub category: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumb_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThumbRequest {
+    pub id: String,
+    pub url: String,
+}
+
+fn sanitize_id(id: &str) -> String {
+    id.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(48)
+        .collect()
+}
+
+fn thumbs_dir() -> PathBuf {
+    cache_home().join(PLUGIN_ID).join("thumbs")
+}
+
+fn cached_thumb_path(id: &str) -> Option<String> {
+    let safe_id = sanitize_id(id);
+    if safe_id.is_empty() {
+        return None;
+    }
+    let path = thumbs_dir().join(format!("{}.png", safe_id));
+    if path.is_file() {
+        Some(path.to_string_lossy().into_owned())
+    } else {
+        None
+    }
 }
 
 const CURATED_ICONS: &[(&str, &str, &str)] = &[
@@ -113,18 +157,22 @@ pub fn list_presets(presets_dir: &Path) -> Vec<GalleryItem> {
                 category: "Built-in".to_string(),
                 path: Some(path.to_string_lossy().into_owned()),
                 url: None,
+                thumb_path: None,
             });
         }
     }
 
     for &(slug, title, cat) in CURATED_ICONS {
+        let id = format!("icon:{}", slug);
+        let thumb_path = cached_thumb_path(&id);
         items.push(GalleryItem {
-            id: format!("icon:{}", slug),
+            id,
             title: title.to_string(),
             source: "simpleicons".to_string(),
             category: cat.to_string(),
             path: None,
             url: Some(format!("https://cdn.simpleicons.org/{}/ffffff", slug)),
+            thumb_path,
         });
     }
 
@@ -157,13 +205,16 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
     let q_lower = trimmed.to_ascii_lowercase();
     for &(slug, title, cat) in CURATED_ICONS {
         if slug.contains(&q_lower) || title.to_ascii_lowercase().contains(&q_lower) {
+            let id = format!("icon:{}", slug);
+            let thumb_path = cached_thumb_path(&id);
             results.push(GalleryItem {
-                id: format!("icon:{}", slug),
+                id,
                 title: format!("{} (icon)", title),
                 source: "simpleicons".to_string(),
                 category: cat.to_string(),
                 path: None,
                 url: Some(format!("https://cdn.simpleicons.org/{}/ffffff", slug)),
+                thumb_path,
             });
         }
     }
@@ -193,14 +244,17 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
                             "https://api.iconify.design/{}/{}.svg?color=%23ffffff&height=512",
                             prefix, name
                         );
+                        let id = format!("iconify:{}_{}", prefix, name);
+                        let thumb_path = cached_thumb_path(&id);
                         let pretty = name.replace(['-', '_'], " ");
                         results.push(GalleryItem {
-                            id: format!("iconify:{}_{}", prefix, name),
+                            id,
                             title: format!("{} ({})", pretty, prefix),
                             source: "iconify".to_string(),
                             category: "Icon".to_string(),
                             path: None,
                             url: Some(url),
+                            thumb_path,
                         });
                     }
                 }
@@ -216,7 +270,7 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
     );
 
     if let Ok(resp) = agent.get(&api_url).call() {
-        if resp.get_url().starts_with("https://commons.wikimedia.org/") {
+        if has_allowed_https_host(resp.get_url(), &["commons.wikimedia.org"]) {
             if let Some(val) = read_bounded_json(resp) {
             if let Some(pages) = val
                 .get("query")
@@ -255,13 +309,16 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
                         .chars()
                         .take(48)
                         .collect::<String>();
+                    let id = format!("wiki:{}", page_id);
+                    let thumb_path = cached_thumb_path(&id);
                     results.push(GalleryItem {
-                        id: format!("wiki:{}", page_id),
+                        id,
                         title: clean_title,
                         source: "wikimedia".to_string(),
                         category: "Wikimedia".to_string(),
                         path: None,
                         url: Some(url.to_string()),
+                        thumb_path,
                     });
                 }
             }
@@ -273,11 +330,121 @@ pub fn search_online(query: &str, limit: usize) -> Result<Vec<GalleryItem>, Stri
     Ok(results)
 }
 
-fn is_allowed_url(url: &str) -> bool {
-    url.starts_with("https://cdn.simpleicons.org/")
-        || url.starts_with("https://api.iconify.design/")
-        || url.starts_with("https://upload.wikimedia.org/")
-        || url.starts_with("https://thumb.wikimedia.org/")
+fn has_allowed_https_host(url: &str, allowed_hosts: &[&str]) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let Some((authority, _path)) = rest.split_once('/') else {
+        return false;
+    };
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains(':')
+        || authority.contains('?')
+        || authority.contains('#')
+        || authority.contains('\\')
+    {
+        return false;
+    }
+    allowed_hosts
+        .iter()
+        .any(|host| authority.eq_ignore_ascii_case(host))
+}
+
+pub fn is_allowed_url(url: &str) -> bool {
+    has_allowed_https_host(
+        url,
+        &[
+            "cdn.simpleicons.org",
+            "api.iconify.design",
+            "upload.wikimedia.org",
+            "thumb.wikimedia.org",
+        ],
+    )
+}
+
+fn is_svg_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let without_query = lower.split(['?', '#']).next().unwrap_or(&lower);
+    has_allowed_https_host(url, &["cdn.simpleicons.org", "api.iconify.design"])
+        || without_query.ends_with(".svg")
+}
+
+/// Fetch, validate, downscale, and cache gallery thumbnails on behalf of QML so
+/// Qt never loads remote search-provided URLs directly.
+pub fn fetch_thumbs(items: &[ThumbRequest]) -> BTreeMap<String, String> {
+    let mut resolved = BTreeMap::new();
+    let dir = thumbs_dir();
+    if fs::create_dir_all(&dir).is_err() {
+        return resolved;
+    }
+
+    let agent = build_agent_with_timeout(THUMB_TIMEOUT);
+    let mut total_downloaded: u64 = 0;
+
+    for item in items.iter().take(MAX_THUMB_BATCH) {
+        let safe_id = sanitize_id(&item.id);
+        if safe_id.is_empty() {
+            continue;
+        }
+        let cached = dir.join(format!("{}.png", safe_id));
+        if cached.is_file() {
+            resolved.insert(item.id.clone(), cached.to_string_lossy().into_owned());
+            continue;
+        }
+        if !is_allowed_url(&item.url) {
+            continue;
+        }
+        let remaining = MAX_THUMB_BATCH_BYTES.saturating_sub(total_downloaded);
+        if remaining == 0 {
+            break;
+        }
+        let per_item_cap = MAX_THUMB_BYTES.min(remaining);
+
+        let Ok(resp) = agent.get(&item.url).call() else {
+            continue;
+        };
+        let final_url = resp.get_url().to_string();
+        if !is_allowed_url(&final_url) {
+            continue;
+        }
+
+        let mut bytes = Vec::new();
+        if resp
+            .into_reader()
+            .take(per_item_cap + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
+            continue;
+        }
+        total_downloaded = total_downloaded.saturating_add(bytes.len() as u64);
+        if bytes.is_empty() || bytes.len() as u64 > per_item_cap {
+            continue;
+        }
+
+        let is_svg = is_svg_url(&final_url) || is_svg_url(&item.url);
+        let Ok(img) = load_image_bytes(&bytes, if is_svg { Some("svg") } else { None }) else {
+            continue;
+        };
+
+        let thumb = DynamicImage::ImageRgba8(img).thumbnail(THUMB_MAX_DIM, THUMB_MAX_DIM);
+        let tmp = dir.join(format!(".{}.{}.tmp", safe_id, std::process::id()));
+        if thumb
+            .save_with_format(&tmp, image::ImageFormat::Png)
+            .is_err()
+        {
+            let _ = fs::remove_file(&tmp);
+            continue;
+        }
+        if fs::rename(&tmp, &cached).is_err() {
+            let _ = fs::remove_file(&tmp);
+            continue;
+        }
+        resolved.insert(item.id.clone(), cached.to_string_lossy().into_owned());
+    }
+
+    resolved
 }
 
 pub fn fetch_url(id: &str, url: &str) -> Result<PathBuf, String> {
@@ -287,14 +454,8 @@ pub fn fetch_url(id: &str, url: &str) -> Result<PathBuf, String> {
         );
     }
 
-    let safe_id: String = id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .take(48)
-        .collect();
-    let is_svg = url.contains("simpleicons.org")
-        || url.contains("api.iconify.design")
-        || url.to_ascii_lowercase().ends_with(".svg");
+    let safe_id = sanitize_id(id);
+    let is_svg = is_svg_url(url);
     let ext = if is_svg { "svg" } else { "img" };
 
     let dir = cache_home().join(PLUGIN_ID).join("gallery");
@@ -337,4 +498,59 @@ pub fn fetch_url(id: &str, url: &str) -> Result<PathBuf, String> {
     fs::rename(&tmp, &cached).map_err(|e| format!("cannot finalize cache file: {}", e))?;
 
     Ok(cached)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowed_url_enforces_exact_https_host() {
+        assert!(is_allowed_url("https://cdn.simpleicons.org/rust/ffffff"));
+        assert!(is_allowed_url(
+            "https://api.iconify.design/mdi/home.svg?color=%23ffffff"
+        ));
+        assert!(is_allowed_url(
+            "https://upload.wikimedia.org/wikipedia/commons/a/ab/Test.png"
+        ));
+        assert!(is_allowed_url("https://thumb.wikimedia.org/img.png"));
+
+        // Scheme, host spoofing, userinfo, port, and arbitrary domains must be rejected.
+        assert!(!is_allowed_url("http://cdn.simpleicons.org/rust/ffffff"));
+        assert!(!is_allowed_url("file:///etc/passwd"));
+        assert!(!is_allowed_url("https://evil.example/image.png"));
+        assert!(!is_allowed_url(
+            "https://cdn.simpleicons.org.evil.example/rust"
+        ));
+        assert!(!is_allowed_url(
+            "https://cdn.simpleicons.org@evil.example/rust"
+        ));
+        assert!(!is_allowed_url(
+            "https://cdn.simpleicons.org:8443/rust/ffffff"
+        ));
+        assert!(!is_allowed_url("https://cdn.simpleicons.org"));
+        assert!(!is_allowed_url(
+            "https://evil.example/https://cdn.simpleicons.org/rust"
+        ));
+    }
+
+    #[test]
+    fn fetch_thumbs_rejects_disallowed_urls_without_network() {
+        let reqs = vec![
+            ThumbRequest {
+                id: "bad:http".into(),
+                url: "http://127.0.0.1:9/test.png".into(),
+            },
+            ThumbRequest {
+                id: "bad:host".into(),
+                url: "https://example.invalid/tracker.png".into(),
+            },
+            ThumbRequest {
+                id: "bad:file".into(),
+                url: "file:///etc/hostname".into(),
+            },
+        ];
+        let out = fetch_thumbs(&reqs);
+        assert!(out.is_empty());
+    }
 }

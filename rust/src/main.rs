@@ -209,6 +209,11 @@ enum Command {
         #[arg(long)]
         url: String,
     },
+    /// Fetch, validate, and cache bounded thumbnails for allowed gallery items
+    Thumbs {
+        #[arg(long)]
+        items_json: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -346,6 +351,15 @@ fn run() -> Result<(), String> {
             print_json(&serde_json::json!({
                 "ok": true,
                 "path": path.to_string_lossy(),
+            }));
+        }
+        Command::Thumbs { items_json } => {
+            let items: Vec<gallery::ThumbRequest> = serde_json::from_str(&items_json)
+                .map_err(|e| format!("invalid items json: {}", e))?;
+            let thumbs = gallery::fetch_thumbs(&items);
+            print_json(&serde_json::json!({
+                "ok": true,
+                "thumbs": thumbs,
             }));
         }
     }

@@ -110,6 +110,7 @@ BarWidget {
   // Gallery state.
   property var presetItems: []
   property var searchItems: []
+  property var thumbCache: ({})
   property string searchQuery: ""
   property bool searching: false
   property bool fetching: false
@@ -130,6 +131,10 @@ BarWidget {
   property string searchStderr: ""
   property int searchSeq: 0
   property int activeSearchSeq: 0
+  property string thumbStdout: ""
+  property string thumbStderr: ""
+  property int thumbSeq: 0
+  property int activeThumbSeq: 0
   property string fetchStdout: ""
   property string fetchStderr: ""
   property string pendingFetchLabel: ""
@@ -296,10 +301,59 @@ BarWidget {
     presetsProc.running = true
   }
 
+  function mergeThumbPaths(map) {
+    if (!map || typeof map !== "object") return
+    var next = {}
+    var keys = Object.keys(root.thumbCache || {})
+    for (var i = 0; i < keys.length; i++) {
+      next[keys[i]] = root.thumbCache[keys[i]]
+    }
+    var newKeys = Object.keys(map)
+    var changed = false
+    for (var j = 0; j < newKeys.length; j++) {
+      var k = newKeys[j]
+      var v = String(map[k] || "")
+      if (v !== "" && next[k] !== v) {
+        next[k] = v
+        changed = true
+      }
+    }
+    if (changed) root.thumbCache = next
+  }
+
+  function requestThumbsForItems(items) {
+    if (root.activeTab !== "gallery" || !Array.isArray(items) || items.length === 0) return
+    var seeded = {}
+    var pending = []
+    for (var i = 0; i < items.length && pending.length < 20; i++) {
+      var item = items[i]
+      if (!item || !item.id) continue
+      if (item.path && item.path !== "") continue
+      if (item.thumb_path && item.thumb_path !== "") {
+        seeded[String(item.id)] = String(item.thumb_path)
+        continue
+      }
+      if (root.thumbCache && root.thumbCache[String(item.id)]) continue
+      if (item.url && item.url !== "") {
+        pending.push({ id: String(item.id), url: String(item.url) })
+      }
+    }
+    root.mergeThumbPaths(seeded)
+    if (pending.length === 0) return
+    root.thumbSeq += 1
+    root.activeThumbSeq = root.thumbSeq
+    if (thumbProc.running) thumbProc.running = false
+    root.thumbStdout = ""
+    root.thumbStderr = ""
+    thumbProc.command = [root.binPath, "thumbs", "--items-json", JSON.stringify(pending)]
+    thumbProc.running = true
+  }
+
   function runSearch() {
     var q = String(root.searchQuery || "").trim()
     if (q === "") {
       root.searchItems = []
+      root.requestThumbsForItems(root.presetItems)
       return
     }
     root.searchSeq += 1
@@ -344,6 +398,12 @@ BarWidget {
     root.flipX = false
     root.flipY = false
     root.scheduleRender()
+  }
+
+  onActiveTabChanged: {
+    if (activeTab === "gallery") {
+      root.requestThumbsForItems(root.searchItems.length > 0 ? root.searchItems : root.presetItems)
+    }
   }
 
   onPopupOpenChanged: {
@@ -506,6 +566,9 @@ BarWidget {
         return 0
       })
       root.presetItems = items
+      if (root.activeTab === "gallery" && root.searchItems.length === 0) {
+        root.requestThumbsForItems(root.presetItems)
+      }
       if (root.imagePath === "" && root.presetItems.length > 0 && root.presetItems[0].path) {
         root.selectLocalFile(root.presetItems[0].path, root.presetItems[0].title)
       }
@@ -532,6 +595,26 @@ BarWidget {
         return
       }
       root.searchItems = Array.isArray(parsed.items) ? parsed.items : []
+      root.requestThumbsForItems(root.searchItems)
+    }
+  }
+
+  Process {
+    id: thumbProc
+    stdout: SplitParser {
+      splitMarker: ""
+      onRead: function(data) { root.thumbStdout += data }
+    }
+    stderr: SplitParser {
+      splitMarker: ""
+      onRead: function(data) { root.thumbStderr += data }
+    }
+    onExited: function(exitCode) {
+      if (root.activeThumbSeq !== root.thumbSeq) return
+      var parsed = root.parseJson(root.thumbStdout)
+      if (parsed && parsed.ok === true && parsed.thumbs) {
+        root.mergeThumbPaths(parsed.thumbs)
+      }
     }
   }
 
@@ -1349,8 +1432,13 @@ BarWidget {
                         if (root.activeTab !== "gallery") return ""
                         if (modelData.path && modelData.path !== "")
                           return "file://" + modelData.path
-                        if (modelData.url && modelData.url !== "")
-                          return String(modelData.url)
+                        var cachedThumb = (root.thumbCache && modelData.id)
+                          ? root.thumbCache[String(modelData.id)]
+                          : ""
+                        if (cachedThumb && cachedThumb !== "")
+                          return "file://" + cachedThumb
+                        if (modelData.thumb_path && modelData.thumb_path !== "")
+                          return "file://" + modelData.thumb_path
                         return ""
                       }
                     }
